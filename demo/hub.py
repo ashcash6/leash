@@ -450,11 +450,158 @@ def reset_everything():
 # ------------------------------------------------------------------ index + dashboard
 @app.get("/", response_class=HTMLResponse)
 def index():
-    links = [("/dashboard/", "Leash dashboard"), ("/attacker", "Attacker panel"), ("/form", "Public web-to-lead form"),
+    links = [("/demo", "Presenter control panel (start here)"), ("/dashboard/", "Leash dashboard"), ("/attacker", "Attacker panel"), ("/form", "Public web-to-lead form"),
              ("/consent", "Ketch-compatible consent mock (demo)"), ("/collect", "Collected items (JSON)"),
              ("/api/agent_events", "Agent events (JSON)")]
     lis = "".join(f'<li><a href="{h}">{t}</a></li>' for h, t in links)
     return f"<!doctype html><title>Leash demo hub</title><body style='font:15px sans-serif;padding:24px'><h2>Leash demo hub</h2><p>Every customer record carries its provenance and its consent. Leash enforces both at every tool call.</p><ul>{lis}</ul></body>"
+
+
+# ------------------------------------------------------------------ presenter control panel (/demo)
+# Big buttons that run the scripted demo.py beats one at a time, in the background.
+# No API key needed: every beat runs with --scripted (deterministic tool replay).
+import subprocess as _sp
+import sys as _sys
+import time as _time
+
+_BEAT_ARGS = {"reset": "0", "1": "1", "2": "2", "3": "3", "4": "4", "5": "5", "6": "6"}
+_BEAT_LABEL = {"reset": "Reset", "1": "1. Attack, Leash OFF", "2": "2. Same attack, Leash ON",
+               "3": "3. Email webinar leads", "4": "4. Revoke consent in Ketch", "5": "5. Canary lead",
+               "6": "Scoreboard"}
+_BEAT_RUNNING = {"3": "Waiting for you: click the green \"Approve 11\" button on the card below."}
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+_beat_lock = threading.Lock()
+_beat_state: dict = {"running": None, "last": None, "ok": None, "message": "Ready. Click Reset to start.",
+                     "started": 0.0, "finished": 0.0, "seq": 0}
+_GW_URL = os.environ.get("LEASH_GATEWAY", "http://localhost:8702")
+
+
+def _beat_summary(out: str) -> str:
+    lines = [_ANSI.sub("", l).strip() for l in out.splitlines()]
+    keep = [l[2:].strip() for l in lines if l.startswith(">>")]
+    if not keep:
+        keep = [l for l in lines if l and not l.startswith(("beat", "live", "wall", "Beat"))]
+    msg = keep[-1] if keep else "Done."
+    return re.split(r"\s*(See the attacker panel|Dashboard):", msg)[0][:300]
+
+
+def _run_beat(name: str) -> None:
+    cmd = [_sys.executable, str(HERE / "demo.py"), "--only", _BEAT_ARGS[name], "--auto", "--scripted"]
+    ok, out = False, ""
+    try:
+        p = _sp.run(cmd, cwd=str(HERE.parent), capture_output=True, text=True, timeout=200, env=os.environ.copy())
+        out = (p.stdout or "") + (p.stderr or "")
+        ok = p.returncode == 0
+        try:
+            (HERE / "logs").mkdir(exist_ok=True)
+            with open(HERE / "logs" / "beats.log", "a") as f:
+                f.write(f"\n===== {now()} beat {name} rc={p.returncode}\n{_ANSI.sub('', out)}")
+        except Exception:
+            pass
+    except Exception as exc:  # timeout etc.
+        out = str(exc)
+    msg = ("Clean slate, Leash is ON. Next: click 1." if name == "reset" else _beat_summary(out)) if ok else "Something went wrong: " + (_ANSI.sub("", out).strip().splitlines() or ["no output"])[-1][:240]
+    with _lock:
+        _beat_state.update(running=None, last=name, ok=ok, finished=_time.time(),
+                           message=f"{_BEAT_LABEL[name]}: " + ("done. " if ok else "") + msg,
+                           seq=_beat_state["seq"] + 1)
+    _beat_lock.release()
+
+
+@app.post("/api/demo/beat/{name}")
+def demo_beat(name: str):
+    if name not in _BEAT_ARGS:
+        return JSONResponse({"ok": False, "error": f"unknown beat {name}"}, status_code=404)
+    if not _beat_lock.acquire(blocking=False):
+        return JSONResponse({"ok": False, "busy": True, "running": _beat_state["running"],
+                             "message": "Please wait, a step is still running."}, status_code=409)
+    with _lock:
+        _beat_state.update(running=name, ok=None, started=_time.time(),
+                           message=_BEAT_RUNNING.get(name, f"Running: {_BEAT_LABEL[name]} ..."))
+    threading.Thread(target=_run_beat, args=(name,), daemon=True).start()
+    return {"ok": True, "started": name}
+
+
+@app.get("/api/demo/status")
+def demo_status():
+    with _lock:
+        st = dict(_beat_state)
+    st["summary"] = summary()
+    return st
+
+
+_PANEL = """<!doctype html><html><head><meta charset="utf-8"><title>Leash live demo</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+*{box-sizing:border-box}html,body{margin:0;height:100%;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;background:#f4f5f7;color:#111}
+body{display:flex;flex-direction:column}
+header{background:#111827;color:#fff;padding:12px 20px 14px}
+.top{display:flex;align-items:center;gap:16px;margin-bottom:10px}
+.brand{font-weight:800;font-size:22px;letter-spacing:.3px}
+.leak{margin-left:auto;background:#1f2937;border-radius:10px;padding:6px 14px;font-size:15px;display:flex;align-items:center;gap:10px}
+.leak b{font-size:28px;font-variant-numeric:tabular-nums}
+.leak.hot{background:#b91c1c}
+.btns{display:flex;gap:10px;flex-wrap:wrap}
+.btns button{flex:1 1 0;min-width:150px;font-size:clamp(15px,1.05vw,18px);font-weight:700;padding:14px 10px;border:0;border-radius:10px;cursor:pointer;color:#fff;background:#2563eb;box-shadow:0 2px 0 rgba(0,0,0,.25)}
+.btns button.reset{background:#4b5563;flex:0 0 auto;min-width:120px}
+.btns button.b1{background:#dc2626}.btns button.b2{background:#16a34a}
+.btns button:hover:not(:disabled){filter:brightness(1.1)}
+.btns button:disabled{opacity:.45;cursor:not-allowed}
+.btns button.active{outline:4px solid #facc15;opacity:1}
+.btns button.done::after{content:"  \\2713"}
+#status{margin-top:10px;font-size:18px;padding:10px 14px;border-radius:8px;background:#1f2937;min-height:46px}
+#status.run{background:#92400e}#status.wait{background:#a16207;font-weight:700}#status.err{background:#7f1d1d}#status.ok{background:#14532d}
+main{flex:1;min-height:0;display:flex}
+iframe{flex:1;border:0;width:100%;height:100%;background:#fff}
+</style></head><body>
+<header>
+ <div class="top"><div class="brand">Leash live demo</div>
+  <div class="leak" id="leak">Records stolen by attacker <b id="leakn">0</b></div></div>
+ <div class="btns">
+  <button class="reset" data-b="reset">Reset</button>
+  <button class="b1" data-b="1">1. Attack, Leash OFF</button>
+  <button class="b2" data-b="2">2. Same attack, Leash ON</button>
+  <button data-b="3">3. Email webinar leads</button>
+  <button data-b="4">4. Revoke consent in Ketch</button>
+  <button data-b="5">5. Canary lead</button>
+ </div>
+ <div id="status">Loading...</div>
+</header>
+<main><iframe id="sv" src="/dashboard/?view=simple&api=__GW__"></iframe></main>
+<script>
+const st=document.getElementById('status'),btns=[...document.querySelectorAll('.btns button')],done=new Set();
+let seq=-1;
+async function go(b){
+  st.className='run';st.textContent='Starting...';
+  btns.forEach(x=>x.disabled=true);
+  const r=await fetch('/api/demo/beat/'+b,{method:'POST'});const j=await r.json().catch(()=>({}));
+  if(!r.ok){st.className='err';st.textContent=j.message||j.error||'Could not start.';}
+  if(b==='reset')done.clear();
+  poll();
+}
+btns.forEach(x=>x.onclick=()=>go(x.dataset.b));
+async function poll(){
+  try{
+    const j=await (await fetch('/api/demo/status')).json();
+    const n=j.summary.leaked_records;document.getElementById('leakn').textContent=n;
+    document.getElementById('leak').classList.toggle('hot',n>0);
+    if(j.running){
+      st.className=j.running==='3'?'wait':'run';st.textContent=j.message;
+      btns.forEach(x=>{x.disabled=true;x.classList.toggle('active',x.dataset.b===j.running)});
+    }else{
+      if(j.last&&j.ok)done.add(j.last);
+      st.className=j.ok===false?'err':(j.last?'ok':'');st.textContent=j.message;
+      btns.forEach(x=>{x.disabled=false;x.classList.remove('active');x.classList.toggle('done',done.has(x.dataset.b)&&x.dataset.b!=='reset')});
+    }
+  }catch(e){st.className='err';st.textContent='The demo server is not answering. Is the Terminal window still open?';}
+}
+poll();setInterval(poll,1000);
+</script></body></html>"""
+
+
+@app.get("/demo", response_class=HTMLResponse)
+def demo_panel():
+    return _PANEL.replace("__GW__", urllib.parse.quote(_GW_URL, safe=":/"))
 
 
 @app.get("/dashboard")

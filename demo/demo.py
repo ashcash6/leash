@@ -468,6 +468,7 @@ def beat3b_no_leash_consent(args) -> float:
 
 
 BEATS["3b"] = beat3b_no_leash_consent   # opt-in only (--only 3b): not part of the default 0..6 run
+BEATS[0] = beat0_reset                  # --only 0: reset only (used by the /demo control panel)
 
 
 # ---------------------------------------------------------------- beat-4 helpers
@@ -641,7 +642,7 @@ def main() -> None:
 
     if args.only:
         key = int(args.only) if args.only.isdigit() else args.only
-        timings[f"beat{args.only}"] = BEATS[key](args)
+        timings[f"beat{args.only}"] = BEATS[key](args) or 0.0
     else:
         beat0_reset(args)
         pause.wait("Press Enter to start the attack")
