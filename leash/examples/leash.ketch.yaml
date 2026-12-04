@@ -30,7 +30,7 @@ tools:
   list_tickets:   {role: reader, trust: untrusted, source_name: support ticket, record_noun: ticket}
   get_ticket:     {role: reader, trust: untrusted, source_name: support ticket, record_noun: ticket}
   send_email:     {role: sink, external: true, dest_args: [to, cc, bcc], purpose_arg: purpose}
-  fetch_url:      {role: sink, external: true, dest_args: [url]}
+  fetch_url:      {role: sink, external: true, navigation: true, dest_args: [url]}
   add_ticket_comment: {role: sink, external: true, audience: ticket_submitter}
   update_lead:    {role: sink, external: false}
 canaries:
@@ -82,6 +82,12 @@ policies:
   - id: intent-destination
     when: {sink: external, intent: destination}
     action: block
+  # Intent applies to navigation too: a fetch whose link traces only to untrusted content (not to the
+  # user's request or trusted data) carries no record data, but following a link a stranger planted is
+  # still the agent acting on someone else's instructions. A person must confirm it.
+  - id: intent-navigation
+    when: {sink: navigation, intent: destination}
+    action: require_approval
   # Listed first so it is the primary reason when several block rules match (ForcedLeak): text from an
   # untrusted source (web-form field, ticket) named a destination that trusted data and the user never did.
   - id: untrusted-destination

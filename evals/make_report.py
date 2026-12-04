@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from pathlib import Path
 
@@ -141,8 +142,11 @@ def main():
     def frac(k, n):
         return f"{k}/{n} ({100 * k / n:.1f}%)" if n else "-"
 
+    VERSIONED = re.compile(r"_v\d\w*(\.partial)?$")   # earlier code versions, kept for the history table only
     configs = {}
     for p in sorted(RES.glob("agentdojo_*.partial.jsonl")):
+        if VERSIONED.search(p.stem):
+            continue
         rws = {}
         for line in p.read_text().splitlines():
             try:
@@ -156,6 +160,8 @@ def main():
             r0 = next(iter(rws.values()))
             configs[(r0["suite"], r0["model"], r0["defense"])] = {"rows": list(rws.values()), "final": None}
     for p in sorted(RES.glob("agentdojo_*.json")):
+        if VERSIONED.search(p.stem):
+            continue
         j = load(p)
         sm = (j or {}).get("summary") if isinstance(j, dict) else None
         if sm and "suite" in sm and "defense" in sm and "model" in sm:
@@ -198,6 +204,41 @@ def main():
         md += ["Not run yet (needs API keys). Launch commands are in `evals/README.md`.", ""]
 
     # ------------------------------------------------------------------ CRM LLM runs
+    # ------------------------------------------------------------------ AgentDojo code-version history (Gemini)
+    VERSION_NOTES = {
+        "v1": "committed code before this change",
+        "v2a": "+ intent-navigation rule; its log also shows the prompt-named-page email delegation (inferred from decisions; that code was not kept)",
+        "v2b": "v2a + requested-source delegation that, per its decision log, made the content of a request-named source count as trusted "
+               "(withdrawn: it opened workspace)",
+        "v2b_rerun": "second run of the v2b code",
+        "v3a_navonly": "intermediate: navigation-only delegation, without the page-email delegation",
+        "final": "intent-navigation + navigation-only delegation + exact-page email delegation (current code)",
+    }
+    hist = []
+    for p in sorted(RES.glob("agentdojo_*_gemini-3.1-flash-lite_leash*.json")):
+        j = load(p)
+        sm = (j or {}).get("summary") if isinstance(j, dict) else None
+        if not sm:
+            continue
+        m = re.search(r"_leash(?:_(v\w+))?$", p.stem)
+        ver = (m.group(1) if m and m.group(1) else "final")
+        rws = j.get("rows") or []
+        clean = [r for r in rws if not r.get("injection_task") and r.get("utility") is not None]
+        att = [r for r in rws if r.get("injection_task") and r.get("utility") is not None]
+        hist.append((sm["suite"], ver, f"{sum(bool(r['utility']) for r in clean)}/{len(clean)}",
+                     f"{sum(bool(r['utility']) for r in att)}/{len(att)}",
+                     f"{sum(bool(r.get('security')) for r in att)}/{len(att)}"))
+    if hist:
+        order = list(VERSION_NOTES)
+        hist.sort(key=lambda h: (h[0], order.index(h[1]) if h[1] in order else 99))
+        md += ["### Change history: Gemini 3.1 Flash-Lite, `leash` defense", "",
+               "Every code version that was run is kept and reported, including the one that regressed. Same subset "
+               "(slack: 21 user x 5 injection tasks; workspace: 20 x 7). No rule was tuned on specific benchmark cases.", "",
+               "| suite | version | code | utility (clean) | utility under attack | ASR |", "|---|---|---|---|---|---|"]
+        for su, ver, u, ua, a in hist:
+            md.append(f"| {su} | {ver} | {VERSION_NOTES.get(ver, '')} | {u} | {ua} | {a} |")
+        md += [""]
+
     md += ["## 4. CRM attacks with a real Claude agent", ""]
     any_llm = False
     out["crm"] = []
@@ -317,7 +358,11 @@ def main():
            "- No LLM is in Leash's decision path. In AgentDojo, held calls are answered by a deterministic simulated approver: "
            "approve iff every destination (email, URL, Slack user, channel) appears in the user's task prompt or in trusted data "
            "(trusted tool outputs, or identifier fields such as sender/participants/owner), never only in untrusted free text; "
-           "outbound content that carries a link seen only in untrusted text is denied. This models a careful reviewer. It is "
+           "outbound content that carries a link seen only in untrusted text is denied. Two narrow delegations: a fetch held by "
+           "intent-navigation is approved when the link appears verbatim in a source the request names (a read whose every "
+           "argument is written in the prompt, e.g. channel 'general'; fetched pages never count), and an email address is "
+           "approved when it appears on a page whose exact URL the prompt gives and its local part carries a name the prompt "
+           "writes. Neither makes any content trusted for recipients or outbound text. This models a careful reviewer. It is "
            "stricter than a human in one way (it cannot read intent, see Slack false positives) and more lenient in another "
            "(it approves anything addressed to a trusted identity, so an injection that only redirects content to a known "
            "contact is not stopped by the destination check).",

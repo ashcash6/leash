@@ -6,8 +6,63 @@
 <title>Leash | Provenance and consent at every agent tool call</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232f6bff'/%3E%3Cpath d='M9 8v16h14' stroke='white' stroke-width='4' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="simple.css">
+<script>(function(){var q=new URLSearchParams(location.search).get("view");var v=q==="details"||q==="full"?"details":q==="simple"?"simple":(navigator.webdriver?"details":"simple");document.documentElement.setAttribute("data-view",v);})();</script>
 </head>
 <body>
+<button class="view-toggle" id="view-toggle" type="button" title="Switch view"><span id="view-toggle-text">Details</span></button>
+
+<section class="simple-view" id="simple-view" aria-label="Simple view">
+  <header class="sv-head" id="sv-head">
+    <div class="sv-brand">
+      <div class="sv-logo" aria-hidden="true"><svg viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#2f6bff"/><path d="M9 8v16h14" stroke="#fff" stroke-width="4" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+      <div>
+        <h1 class="sv-title">Leash</h1>
+        <p class="sv-tagline">Every customer record carries its provenance and its consent. Leash enforces both at every tool call.</p>
+      </div>
+    </div>
+    <div class="sv-controls">
+      <button class="sv-switch" id="sv-mode-switch" role="switch" aria-checked="true" type="button" title="Toggle enforcement">
+        <span class="sv-switch-label">Enforcement</span>
+        <span class="sv-track"><span class="sv-thumb"></span></span>
+        <span class="sv-switch-state" id="sv-mode-state">ON</span>
+      </button>
+      <span class="sv-chip" id="sv-consent-chip"><span class="sv-chip-dot"></span><span id="sv-consent-text">Consent: checking</span></span>
+    </div>
+  </header>
+  <div class="sv-off-note hidden" id="sv-off-note">Enforcement is off. Leash only watches and logs; nothing is stopped.</div>
+
+  <section class="sv-lca" id="sv-lca" aria-label="Label, Check, Act">
+    <div class="sv-lca-box" id="sv-lca-label">
+      <div class="sv-lca-step">1. Label</div>
+      <div class="sv-lca-body" id="sv-lca-label-body"><span class="sv-muted">Waiting for an outbound call</span></div>
+    </div>
+    <div class="sv-lca-arrow" aria-hidden="true">&rarr;</div>
+    <div class="sv-lca-box" id="sv-lca-check">
+      <div class="sv-lca-step">2. Check</div>
+      <div class="sv-lca-body sv-pills" id="sv-lca-check-body">
+        <span class="sv-pill">provenance</span><span class="sv-pill">intent</span><span class="sv-pill">necessity</span><span class="sv-pill">consent</span>
+      </div>
+    </div>
+    <div class="sv-lca-arrow" aria-hidden="true">&rarr;</div>
+    <div class="sv-lca-box" id="sv-lca-act">
+      <div class="sv-lca-step">3. Act</div>
+      <div class="sv-lca-body sv-acts" id="sv-lca-act-body">
+        <span class="sv-act" data-act="allow">allow</span><span class="sv-act" data-act="redact">redact</span><span class="sv-act" data-act="ask">ask</span><span class="sv-act" data-act="block">block</span>
+      </div>
+    </div>
+  </section>
+  <div class="sv-lca-caption" id="sv-lca-caption"></div>
+
+  <section class="sv-feed-wrap" id="sv-feed-wrap" aria-label="Live decisions">
+    <div class="sv-section-head"><h2>What Leash decided</h2><span class="sv-live" id="sv-live"><span class="sv-live-dot"></span><span id="sv-live-text">Connecting</span></span></div>
+    <div class="sv-approvals" id="sv-approvals"></div>
+    <ol class="sv-feed" id="sv-feed"><li class="sv-empty">Waiting for the agent to act.</li></ol>
+  </section>
+
+  <section class="sv-numbers" id="sv-numbers" aria-label="Headline results"></section>
+  <div class="sv-numbers-foot" id="sv-numbers-foot"></div>
+</section>
 <header class="topbar">
   <div class="brand">
     <div class="logo" aria-hidden="true">
@@ -149,5 +204,6 @@
 
 <script src="mock.js"></script>
 <script src="app.js"></script>
+<script src="simple.js"></script>
 </body>
 </html>

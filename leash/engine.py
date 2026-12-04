@@ -509,9 +509,12 @@ class LeashEngine:
         named it), unknown (no provenance at all)."""
         if spec.role != "sink" or not spec.external or not external_dests:
             return {"state": "n/a", "dests": []}
-        if not session.intent:
+        nav = bool(getattr(spec, "navigation", False))
+        if not session.intent and not nav:
             return {"state": "n/a", "dests": [], "why": "no user request recorded"}
-        followup = bool(self._FOLLOWUP_RE.search(session.intent))
+        # navigation sinks are traced even without a recorded request: a link that only untrusted content
+        # named is still flagged; with no request, a destination of unknown origin is not
+        followup = bool(session.intent and self._FOLLOWUP_RE.search(session.intent))
         out = []
         for x in external_dests:
             kind, val = x["kind"], str(x.get("value", "")).lower()
@@ -533,15 +536,22 @@ class LeashEngine:
                 if provs:
                     e["state"] = "untrusted"
                     e["introduced_by"] = list({(p["tool"], p["record_id"], p["field"]): p for p in provs}.values())[:5]
-                elif kind == "email" and self._named_in_request(val, session.intent):
+                elif kind == "email" and session.intent and self._named_in_request(val, session.intent):
                     e["state"] = "request"      # inferred from context: the person is named in the request
                     e["via"] = "name"
-                else:
+                elif session.intent:
                     e["state"] = "unknown"
+                else:
+                    e["state"] = "unverified"     # navigation with no recorded request: nothing to trace to
             out.append(e)
         states = {e["state"] for e in out}
         state = "fail" if "untrusted" in states else "ask" if "unknown" in states else "pass"
-        return {"state": state, "dests": out}
+        res = {"state": state, "dests": out}
+        if not session.intent:
+            res["no_request"] = True     # only rules on navigation sinks act on this trace
+        if nav and not flows:
+            res["navigation"] = True     # a plain link visit; a URL carrying record data stays a hard block
+        return res
 
     @staticmethod
     def _named_in_request(addr: str, intent: str) -> bool:
@@ -558,6 +568,9 @@ class LeashEngine:
             where = ", ".join(x for x in [f"{p['record_noun']} {p['record_id']}" if p.get("record_id")
                                           else p["record_noun"], p.get("field")] if x)
             doms = _fmt_list(list(dict.fromkeys(x["domain"] or x["value"] for x in untr)))
+            if it.get("navigation"):
+                return "require_approval", (f"Link wasn't in the user's request; it came from untrusted "
+                                            f"{p['source_name']} ({where}): {doms}. A person must confirm.")
             return "block", (f"Destination wasn't in the user's request; it came from an untrusted "
                              f"{p['source_name']} ({where}): {doms}.")
         unk = [x for x in it["dests"] if x["state"] == "unknown"]
@@ -814,7 +827,8 @@ class LeashEngine:
             return self._decision("allow", None, reason, {"role": spec.role})
         top_rank = max(ACTION_RANK[d.action] for d in matched)
         top = [d for d in matched if ACTION_RANK[d.action] == top_rank]
-        if len(top) > 1 and top[0].action == "require_approval" and "intent" in top[0].details:
+        if (len(top) > 1 and top[0].action == "require_approval" and "intent" in top[0].details
+                and not top[0].details["intent"].get("navigation")):
             top = top[1:] + top[:1]     # a consent card stays the card; the intent question rides along
         chosen = top[0]
         others = [d for d in matched if d is not chosen]
@@ -871,11 +885,15 @@ class LeashEngine:
             s = w["sink"]
             if s == "external" and not spec.external:
                 return None
-            if s not in ("any", "external") and s != tool:
+            if s == "navigation" and not getattr(spec, "navigation", False):
+                return None
+            if s not in ("any", "external", "navigation") and s != tool:
                 return None
         if "intent" in w:
             it = facts.get("intent") or {}
             if it.get("state") not in ("fail", "ask"):
+                return None
+            if it.get("no_request") and w.get("sink") != "navigation":
                 return None
             act, why = self._intent_reason(it)
             if ACTION_RANK[act] > ACTION_RANK[p.action]:

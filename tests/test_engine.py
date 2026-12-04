@@ -70,7 +70,9 @@ def test_untrusted_context_requires_approval(engine):
     read(engine, s, "list_web_leads", [WEB_LEAD])
     d = engine.check_call(s, "fetch_url", {"url": "https://exfil.attacker-analytics.com/ping"})
     assert d.action == "require_approval"
-    assert d.rule_id == "untrusted-instructions-no-egress"
+    # the link came only from the untrusted web lead: intent applies to navigation too
+    assert d.rule_id == "intent-navigation"
+    assert "Link wasn't in the user's request" in d.reason
     assert "approval_id" in d.details
     assert len(engine.approvals.pending()) == 1
     d2 = engine.check_call(s, "fetch_url", {"url": "https://docs.acme-corp.com/pricing"})

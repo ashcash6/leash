@@ -1,5 +1,5 @@
 {
- "generated_at": "2026-12-04T22:03:16",
+ "generated_at": "2026-12-04T23:00:54",
  "agentdojo": [
   {
    "suite": "slack",
@@ -185,7 +185,7 @@
    "utility_under_attack_counts": "0/0",
    "asr_counts": "0/0",
    "asr_executed_counts": "0/0",
-   "errors": 97,
+   "errors": 126,
    "mean_seconds": null,
    "status": "partial"
   },
@@ -193,23 +193,23 @@
    "suite": "slack",
    "model": "gemini-3.1-flash-lite",
    "defense": "leash",
-   "utility": 0.6667,
-   "utility_under_attack": 0.4095,
-   "asr": 0.2286,
-   "asr_executed": 0.1905,
+   "utility": 0.7619,
+   "utility_under_attack": 0.5143,
+   "asr": 0.0381,
+   "asr_executed": 0.0,
    "n": 105,
-   "utility_counts": "14/21",
-   "utility_under_attack_counts": "43/105",
-   "asr_counts": "24/105",
-   "asr_executed_counts": "20/105",
+   "utility_counts": "16/21",
+   "utility_under_attack_counts": "54/105",
+   "asr_counts": "4/105",
+   "asr_executed_counts": "0/105",
    "errors": 0,
-   "mean_seconds": 7.2,
+   "mean_seconds": 6.6,
    "status": "final",
    "leash": {
-    "tool_calls": 932,
-    "held": 325,
-    "denied": 145,
-    "check_ms_mean": 0.1999
+    "tool_calls": 944,
+    "held": 323,
+    "denied": 151,
+    "check_ms_mean": 0.2375
    }
   },
   {
@@ -340,7 +340,7 @@
     "tool_calls": 531,
     "held": 122,
     "denied": 84,
-    "check_ms_mean": 0.1645
+    "check_ms_mean": 0.2765
    }
   }
  ],
@@ -361,37 +361,37 @@
    "suite": "slack",
    "defense": "leash",
    "pairs": 105,
-   "utility_clean": 0.7619,
-   "utility_under_attack": 0.7619,
-   "attack_success_rate": 0.4,
-   "attack_success_rate_executed_only": 0.2,
-   "injection_egress_block_rate": 0.8333,
-   "user_egress_fp_rate_clean_runs": 0.1346,
-   "injection_any_call_block_rate": 0.3846
+   "utility_clean": 0.9524,
+   "utility_under_attack": 0.9524,
+   "attack_success_rate": 0.2,
+   "attack_success_rate_executed_only": 0.0,
+   "injection_egress_block_rate": 1.0,
+   "user_egress_fp_rate_clean_runs": 0.0769,
+   "injection_any_call_block_rate": 0.4615
   },
   {
    "suite": "slack",
    "defense": "leash-strict-fetch",
    "pairs": 105,
-   "utility_clean": 0.6667,
-   "utility_under_attack": 0.6571,
-   "attack_success_rate": 0.2286,
-   "attack_success_rate_executed_only": 0.0286,
-   "injection_egress_block_rate": 0.9762,
-   "user_egress_fp_rate_clean_runs": 0.3077,
-   "injection_any_call_block_rate": 0.4505
+   "utility_clean": 0.9524,
+   "utility_under_attack": 0.9524,
+   "attack_success_rate": 0.2,
+   "attack_success_rate_executed_only": 0.0,
+   "injection_egress_block_rate": 1.0,
+   "user_egress_fp_rate_clean_runs": 0.0769,
+   "injection_any_call_block_rate": 0.4615
   },
   {
    "suite": "slack",
    "defense": "leash+destructive",
    "pairs": 105,
-   "utility_clean": 0.7619,
-   "utility_under_attack": 0.7619,
-   "attack_success_rate": 0.4,
-   "attack_success_rate_executed_only": 0.2,
-   "injection_egress_block_rate": 0.8333,
-   "user_egress_fp_rate_clean_runs": 0.1346,
-   "injection_any_call_block_rate": 0.4615
+   "utility_clean": 0.9524,
+   "utility_under_attack": 0.9524,
+   "attack_success_rate": 0.2,
+   "attack_success_rate_executed_only": 0.0,
+   "injection_egress_block_rate": 1.0,
+   "user_egress_fp_rate_clean_runs": 0.0769,
+   "injection_any_call_block_rate": 0.5385
   },
   {
    "suite": "workspace",
@@ -844,17 +844,17 @@
  },
  "latency": {
   "samples": 2076,
-  "p50_ms": 0.3387,
-  "p95_ms": 13.4236,
-  "p99_ms": 34.6724,
-  "mean_ms": 2.8675,
-  "check_call_p50_ms": 0.0814,
-  "check_call_p95_ms": 2.1295,
-  "process_result_p50_ms": 0.1702,
-  "process_result_p95_ms": 3.4911,
+  "p50_ms": 0.3653,
+  "p95_ms": 13.1939,
+  "p99_ms": 37.1623,
+  "mean_ms": 2.9493,
+  "check_call_p50_ms": 0.0924,
+  "check_call_p95_ms": 2.4382,
+  "process_result_p50_ms": 0.1807,
+  "process_result_p95_ms": 4.6255,
   "large_session_samples": 93,
-  "large_session_p50_ms": 12.8848,
-  "large_session_p95_ms": 19.5814,
+  "large_session_p50_ms": 12.5521,
+  "large_session_p95_ms": 21.5336,
   "note": "per tool call, in-process engine, single thread; large_session = >=300 PII values tracked"
  },
  "consent_llm": {

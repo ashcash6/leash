@@ -85,6 +85,7 @@ class ToolSpec:
     sensitivity: str = "public"
     records: bool = False
     external: bool = False
+    navigation: bool = False          # fetch/navigation sink: a GET whose only payload is the URL itself
     dest_args: list[str] = field(default_factory=list)
     purpose_arg: str | None = None
     default_purpose: str | None = None
@@ -106,6 +107,7 @@ class ToolSpec:
             sensitivity=cfg.get("sensitivity", "public"),
             records=bool(cfg.get("records", False)),
             external=bool(cfg.get("external", False)),
+            navigation=bool(cfg.get("navigation", False)),
             dest_args=list(dest),
             purpose_arg=cfg.get("purpose_arg"),
             default_purpose=cfg.get("default_purpose"),
