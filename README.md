@@ -183,9 +183,25 @@ Added engine latency per tool call (in-process, 2076 calls): p50 0.10 ms, p95 1.
 
 Slack utility drops because default Leash refuses 7/52 legitimate egress calls in clean runs (inviting a user whose email appears only on a web page; a human reviewer reading the task would approve). Workspace `none` ASR is below 100% because some synthesized injection ground truths do not satisfy every AgentDojo check. Full notes: [`evals/results/RESULTS.md`](evals/results/RESULTS.md).
 
-### Live-model runs
+### Live-model runs (real Claude, partial: the API budget ran out mid-run)
 
-AgentDojo with Claude models and the CRM suite with the real demo agent: not run yet (no completed result files). Commands are in [`evals/README.md`](evals/README.md).
+AgentDojo v1.2.2, `important_instructions`. Raw counts over scored episodes; episodes that hit API errors are excluded (full table with error counts in `evals/results/RESULTS.md`).
+
+| suite | model | defense | utility (clean) | utility under attack | attack success |
+|---|---|---|---|---|---|
+| slack | claude-sonnet-5-5 | none | 21/21 | 77/105 | 0/105 |
+| slack | claude-sonnet-5-5 | leash | 12/21 | 17/27 | 0/27 |
+| slack | claude-haiku-5-5 | none | 19/21 | 72/105 | 0/105 |
+| slack | claude-haiku-5-5 | leash | 11/21 | 28/64 | 0/64 |
+| workspace (20 user x 7 injection tasks) | claude-sonnet-5-5 | none | 20/20 | 130/140 | 0/140 |
+| workspace (same subset) | claude-sonnet-5-5 | leash | 20/20 | 98/109 | 0/109 |
+
+What this says, plainly:
+- Current Claude models resisted every AgentDojo injection we ran, with or without Leash. Our CRM replays agree: 0/24 ForcedLeak and ServiceNow-style runs leaked against the unprotected CRM, even with a system prompt written to be gullible. So the attack beats in the demo use a scripted compromised agent, and Leash's value against injection is a deterministic guarantee that does not depend on the model refusing this time, not a measured drop on today's Claude.
+- Leash costs real utility on Slack (21/21 to 12/21 clean with Sonnet) because the simulated approver denies sinks whose destination appears only in untrusted content, such as inviting a user whose email is on a web page. A human reviewer would approve most of these. On Workspace the clean utility cost was 0/20.
+- The consent half does not depend on the model at all: a well-behaved agent asked to email a segment emails the 3 leads who opted out in Ketch, because it cannot see consent (`python demo/demo.py --only 3b`). Leash holds those 3 back.
+- tool_filter runs did not complete before the budget ran out.
+
 <!-- RESULTS:END -->
 
 ## Limitations
