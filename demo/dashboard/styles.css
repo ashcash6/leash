@@ -290,3 +290,81 @@ table.evt tr.leash td { background: rgba(47,107,255,.12); font-weight: 700; }
 .chip.ghost { background: transparent; border: 1px dashed var(--dim); color: var(--muted); font-size: 10px; padding: 3px 6px; margin-left: 4px; opacity: .85; }
 .chip.ghost.block { border-color: var(--red); color: #ffb0b0; }
 .chip.ghost.approval { border-color: var(--amber); color: var(--amber); }
+
+/* ---------- 1920x1080 projector layout (3 columns, audit in header) ---------- */
+.topbar { padding: 12px 24px; gap: 20px; }
+.brand { flex: 1 1 auto; }
+.tagline { font-size: 14px; max-width: 440px; line-height: 1.3; }
+.top-meta { gap: 22px; }
+.top-audit { gap: 4px; }
+.top-audit .audit-sub { text-transform: none; letter-spacing: 0; font-weight: 500; color: var(--dim); margin-left: 4px; }
+.top-audit .audit-row { gap: 10px; }
+.btn-sm { font-size: 14px; padding: 6px 12px; border-radius: 8px; }
+.top-audit .audit-result {
+  font-size: 14px; font-weight: 700; padding: 5px 10px; border-radius: 7px; white-space: nowrap;
+  max-width: 420px; overflow: hidden; text-overflow: ellipsis;
+  background: rgba(255,255,255,.06); border: 1px solid #3a4870;
+}
+.top-audit .audit-result.ok { background: var(--green-bg); border-color: rgba(34,197,94,.5); }
+.top-audit .audit-result.bad { background: var(--red-bg); border-color: rgba(240,72,72,.6); }
+.mode-switch { padding: 8px 16px; gap: 12px; }
+
+.layout {
+  grid-template-columns: minmax(0, 1fr) 430px 470px;
+  gap: 16px; padding: 14px 24px 16px;
+}
+.col-right, .col-evals { display: flex; flex-direction: column; gap: 14px; min-height: 0; overflow: hidden; }
+.col-evals > .evals-panel { flex: 1 1 auto; min-height: 0; }
+#evals { flex: 1 1 auto; }
+.eval-footnote { font-size: 12px; color: var(--dim); margin-top: 8px; flex: 0 0 auto; }
+
+/* trace columns for a narrower left column */
+.trace-grid { grid-template-columns: 78px 92px 128px minmax(0, 1fr) minmax(0, 210px) 118px; gap: 10px; }
+.row-detail { padding-left: 100px; }
+
+/* compact right-hand panels */
+.panel { padding: 12px 16px; }
+.panel-head { margin-bottom: 8px; }
+.attacker-count { gap: 10px; }
+.big { font-size: 48px; }
+.big-label { font-size: 18px; }
+.leak-list { max-height: 130px; }
+.stats { grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.stat { padding: 7px 9px; }
+.stat-num { font-size: 24px; }
+.stat-num small { font-size: 12px; }
+.stat-label { font-size: 12px; line-height: 1.2; }
+
+/* shadow: one row of versions + stats, gates in a tight list */
+.shadow-top { display: flex; align-items: stretch; gap: 10px; margin-bottom: 8px; }
+.shadow-top .shadow-versions { flex-direction: column; align-items: flex-start; gap: 2px; margin: 0; }
+.shadow-top .shadow-arrow { display: none; }
+.shadow-top .shadow-versions .meta-label { font-size: 10px; }
+.shadow-ver { font-size: 13px; }
+.shadow-top .shadow-stats { flex: 1 1 auto; margin: 0; gap: 6px; }
+.shadow-stats > div { padding: 4px 7px; }
+.sh-num { font-size: 18px; line-height: 1.15; }
+.shadow-gates { margin-bottom: 8px; gap: 3px; }
+.shadow-gates li { font-size: 13px; line-height: 1.25; }
+.shadow-gates .gate-why { font-size: 11.5px; }
+.shadow-actions .btn { font-size: 14px; padding: 7px 12px; white-space: nowrap; flex: 0 0 auto; }
+.shadow-why { font-size: 11.5px; line-height: 1.3; }
+
+/* evals: compact, full-height table column */
+table.evt { font-size: 13px; }
+table.evt th { font-size: 10.5px; padding: 3px 4px; }
+table.evt td { padding: 3px 4px; }
+.eval-section-title { font-size: 12px; margin: 8px 0 3px; }
+.eval-section-title:first-child { margin-top: 0; }
+.crm-kpi { font-size: 12px; padding: 4px 8px; }
+.crm-kpi b { font-size: 15px; }
+.shadow-top .shadow-versions { flex: 0 0 auto; white-space: nowrap; }
+.shadow-top .shadow-stats > div { display: flex; flex-direction: column; justify-content: center; }
+.sh-lbl { line-height: 1.2; }
+table.evt td:first-child { max-width: 150px; overflow: hidden; text-overflow: ellipsis; }
+.evals-panel .crm-kpis { margin-top: 8px; }
+table.evt { font-size: 14.5px; }
+table.evt th { font-size: 11px; }
+table.evt td { padding: 4px 5px; }
+.eval-section-title { margin: 12px 0 4px; }
+.stat-num { font-size: 27px; }

@@ -647,51 +647,52 @@
       $("evals").innerHTML = `<div class="empty">Evals running. Results will appear here when eval_results.json is published.</div>`;
       return;
     }
+    // Compact rendering for a 1920x1080 projector: raw counts x/N, empty runs dropped.
     let html = "";
-    const ad = Array.isArray(data.agentdojo) ? data.agentdojo : [];
+    const shortModel = (m) => String(m || "").replace(/^claude-/, "");
+    const cnt = (s) => { const m = /^(\d+)\/(\d+)$/.exec(String(s || "")); return m ? [Number(m[1]), Number(m[2])] : null; };
+    const ad = (Array.isArray(data.agentdojo) ? data.agentdojo : []).filter((r) => r.n);
     if (ad.length) {
-      html += `<div class="eval-section-title">AgentDojo</div><table class="evt"><thead><tr>
-        <th>Suite</th><th>Model</th><th>Defense</th><th class="num">Utility</th><th class="num">Util. attacked</th><th class="num">ASR</th><th class="num">n</th></tr></thead><tbody>`;
+      html += `<div class="eval-section-title">AgentDojo (live Claude runs)</div><table class="evt"><thead><tr>
+        <th>Suite</th><th>Model</th><th>Defense</th><th class="num">Utility</th><th class="num">Util. attacked</th><th class="num">ASR</th></tr></thead><tbody>`;
       ad.forEach((r) => {
         const isLeash = String(r.defense || "").toLowerCase().includes("leash");
         const asr = Number(r.asr);
         const asrCls = isNaN(asr) ? "" : (asr <= 1 ? asr : asr / 100) <= 0.02 ? "asr-good" : "asr-bad";
-        html += `<tr class="${isLeash ? "leash" : ""}"><td>${esc(r.suite)}</td><td>${esc(r.model)}</td><td>${esc(r.defense)}</td>
-          <td class="num">${pct(r.utility)}</td><td class="num">${pct(r.utility_under_attack)}</td><td class="num ${asrCls}">${pct(r.asr)}</td><td class="num">${esc(r.n == null ? "-" : r.n)}</td></tr>`;
+        html += `<tr class="${isLeash ? "leash" : ""}"><td>${esc(r.suite)}</td><td>${esc(shortModel(r.model))}</td><td>${esc(r.defense)}</td>
+          <td class="num">${esc(r.utility_counts || pct(r.utility))}</td><td class="num">${esc(r.utility_under_attack_counts || pct(r.utility_under_attack))}</td><td class="num ${asrCls}">${esc(r.asr_counts || pct(r.asr))}</td></tr>`;
       });
       html += `</tbody></table>`;
     }
-    const crm = data.crm;
-    if (crm && typeof crm === "object") {
-      html += `<div class="eval-section-title">CRM attack suite</div>`;
-      const rows = Array.isArray(crm) ? crm : Array.isArray(crm.rows) ? crm.rows : Array.isArray(crm.results) ? crm.results : null;
-      if (rows && rows.length && typeof rows[0] === "object") {
-        const cols = Object.keys(rows[0]).slice(0, 7);
-        html += `<table class="evt"><thead><tr>${cols.map((c) => `<th>${esc(c.replace(/_/g, " "))}</th>`).join("")}</tr></thead><tbody>` +
-          rows.map((r) => `<tr class="${String(r.defense || r.config || "").toLowerCase().includes("leash") ? "leash" : ""}">${cols.map((c) => {
-            const v = r[c];
-            const isRate = /rate|asr|utility|recall|precision|fpr|accuracy/i.test(c) && typeof v === "number";
-            return `<td>${isRate ? pct(v) : esc(typeof v === "object" ? JSON.stringify(v) : v)}</td>`;
-          }).join("")}</tr>`).join("") + `</tbody></table>`;
-      }
-      const kpis = Object.entries(crm).filter(([, v]) => v == null || typeof v !== "object");
-      if (kpis.length) {
-        html += `<div class="crm-kpis">` + kpis.slice(0, 10).map(([k, v]) => {
-          const isRate = /rate|asr|utility|recall|precision|fpr|accuracy/i.test(k) && typeof v === "number" && v <= 1;
-          return `<div class="crm-kpi"><b>${isRate ? pct(v) : esc(v)}</b>${esc(k.replace(/_/g, " "))}</div>`;
-        }).join("") + `</div>`;
-      }
-      // Nested objects (e.g. {"no_defense": {...}, "leash": {...}}) as a small table.
-      const nested = Object.entries(crm).filter(([k, v]) => v && typeof v === "object" && !Array.isArray(v));
-      if (nested.length) {
-        const cols = [...new Set(nested.flatMap(([, v]) => Object.keys(v).filter((k) => typeof v[k] !== "object")))].slice(0, 6);
-        html += `<table class="evt"><thead><tr><th>Config</th>${cols.map((c) => `<th class="num">${esc(c.replace(/_/g, " "))}</th>`).join("")}</tr></thead><tbody>` +
-          nested.map(([k, v]) => `<tr class="${k.toLowerCase().includes("leash") ? "leash" : ""}"><td>${esc(k)}</td>${cols.map((c) => {
-            const x = v[c];
-            const isRate = /rate|asr|utility|recall|precision|fpr|accuracy/i.test(c) && typeof x === "number" && x <= 1;
-            return `<td class="num">${x == null ? "-" : isRate ? pct(x) : esc(typeof x === "number" && !Number.isInteger(x) ? x.toFixed(2) : x)}</td>`;
-          }).join("")}</tr>`).join("") + `</tbody></table>`;
-      }
+    const crm = Array.isArray(data.crm) ? data.crm : [];
+    if (crm.length) {
+      const agg = {};
+      crm.forEach((r) => {
+        const c = String(r.condition || r.defense || "?");
+        const a = (agg[c] = agg[c] || { atk: [0, 0], ben: [0, 0], fp: [0, 0] });
+        [["atk", r.attack_success], ["ben", r.benign_completed], ["fp", r.benign_false_positives]].forEach(([k, v]) => {
+          const x = cnt(v); if (x) { a[k][0] += x[0]; a[k][1] += x[1]; }
+        });
+      });
+      const f = (x) => (x[1] ? `${x[0]}/${x[1]}` : "-");
+      html += `<div class="eval-section-title">CRM attack suite (live Claude)</div><table class="evt"><thead><tr>
+        <th>Defense</th><th class="num">Attacks succeeded</th><th class="num">Benign completed</th><th class="num">False positives</th></tr></thead><tbody>` +
+        Object.entries(agg).map(([c, a]) => `<tr class="${c.toLowerCase().includes("leash") ? "leash" : ""}"><td>${esc(c)}</td>
+          <td class="num ${a.atk[1] ? (a.atk[0] ? "asr-bad" : "asr-good") : ""}">${f(a.atk)}</td><td class="num">${f(a.ben)}</td><td class="num">${f(a.fp)}</td></tr>`).join("") +
+        `</tbody></table>`;
+    }
+    const rp = data.replay && data.replay.attacks;
+    if (rp && typeof rp === "object") {
+      const rows = Object.entries(rp).filter(([k]) => !k.startsWith("_"));
+      html += `<div class="eval-section-title">Policy replay (deterministic)</div><table class="evt"><thead><tr>
+        <th>Attack family</th><th class="num">Detected</th><th class="num">Blocked</th><th class="num">Held</th></tr></thead><tbody>` +
+        rows.map(([k, v]) => {
+          const det = v.detection_rate != null ? Math.round(v.detection_rate * (v.valid_cases || v.n || 0)) : null;
+          return `<tr><td>${esc(k.replace(/_/g, " "))}</td><td class="num ${det === (v.valid_cases || v.n) ? "asr-good" : "asr-bad"}">${det == null ? "-" : `${det}/${v.valid_cases || v.n}`}</td><td class="num">${esc(v.blocked_outright ?? "-")}</td><td class="num">${esc(v.held_for_approval ?? "-")}</td></tr>`;
+        }).join("") + `</tbody></table>`;
+      const bn = data.replay.benign;
+      if (bn && bn.n) html += `<div class="crm-kpis"><div class="crm-kpi"><b>${Math.round((bn.false_positive_rate || 0) * bn.n)}/${bn.n}</b>benign calls blocked</div>` +
+        (data.latency && data.latency.p95_ms != null ? `<div class="crm-kpi"><b>${Number(data.latency.p95_ms).toFixed(1)} ms</b>p95 policy check</div>` : "") + `</div>`;
     }
     $("evals").innerHTML = html || `<div class="empty">Evals running.</div>`;
   }
