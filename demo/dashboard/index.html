@@ -105,6 +105,25 @@
       </div>
     </div>
 
+    <div class="panel shadow-panel" id="shadow-panel">
+      <div class="panel-head"><h2>Shadow policy</h2><span class="panel-sub" id="shadow-sub">Candidate runs next to live, not enforced</span></div>
+      <div class="shadow-versions">
+        <div><div class="meta-label">Live</div><div class="mono shadow-ver" id="sh-live">-</div></div>
+        <div class="shadow-arrow" aria-hidden="true">vs</div>
+        <div><div class="meta-label">Candidate</div><div class="mono shadow-ver cand" id="sh-cand">-</div></div>
+      </div>
+      <div class="shadow-stats">
+        <div><span class="sh-num" id="sh-seen">0</span><span class="sh-lbl">decisions seen</span></div>
+        <div><span class="sh-num red" id="sh-stricter">0</span><span class="sh-lbl">shadow stricter</span></div>
+        <div><span class="sh-num amber" id="sh-looser">0</span><span class="sh-lbl">shadow looser</span></div>
+      </div>
+      <ul class="shadow-gates" id="sh-gates"></ul>
+      <div class="shadow-actions">
+        <button class="btn btn-primary" id="sh-promote" disabled>Promote candidate</button>
+        <div class="shadow-why" id="sh-why"></div>
+      </div>
+    </div>
+
     <div class="panel evals-panel">
       <div class="panel-head"><h2>Evaluations</h2><span class="panel-sub" id="evals-sub">AgentDojo and CRM attack suite</span></div>
       <div id="evals"><div class="empty">Evals running.</div></div>

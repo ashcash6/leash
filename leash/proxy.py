@@ -142,7 +142,7 @@ class LeashGateway:
     def __init__(self, config: dict, base_dir: Path | None = None, engine: LeashEngine | None = None):
         self.config = config
         self.base_dir = base_dir
-        self.engine = engine or LeashEngine(config)
+        self.engine = engine or LeashEngine(config, base_dir=base_dir)
         self.approval_timeout_s = float(config.get("approval_timeout_s", 120))
         self.upstream_ms: list[float] = []
         self.mcp = FastMCP("leash")
@@ -279,7 +279,49 @@ class LeashGateway:
             return JSONResponse({"version": eng.version,
                                  "policies": [{"id": p.id, "when": p.when, "action": p.action}
                                               for p in eng.config.policies],
-                                 "allow_domains": eng.config.allow_domains})
+                                 "allow_domains": eng.config.allow_domains,
+                                 **_consent_info(eng)})
+
+        @mcp.custom_route("/leash/api/shadow", methods=["GET"])
+        async def shadow_status(request: Request):
+            if eng.shadow is None:
+                return JSONResponse({"enabled": False, "status": "off", "live_version": eng.version,
+                                     "error": "no shadow block in the config"})
+            n = int(request.query_params.get("recent", 25))
+            return JSONResponse(json.loads(json.dumps(eng.shadow.status_dict(n), default=str)))
+
+        @mcp.custom_route("/leash/api/shadow/promote", methods=["POST"])
+        async def shadow_promote(request: Request):
+            try:
+                body = await request.json()
+            except Exception:
+                body = {}
+            by = str(body.get("by") or request.headers.get(USER_HEADER) or "dashboard")
+            res = await asyncio.to_thread(eng.promote_shadow, by, bool(body.get("force")))
+            code = 200 if res.get("promoted") else 409
+            return JSONResponse(json.loads(json.dumps(res, default=str)), status_code=code)
+
+        @mcp.custom_route("/leash/api/shadow/observations", methods=["POST"])
+        async def shadow_observations(request: Request):
+            """Import decisions from an offline replay (`leash shadow replay --push`) so gates have data."""
+            sh = eng.shadow
+            if sh is None or not sh.active:
+                return JSONResponse({"error": "no shadow candidate is running"}, status_code=409)
+            body = await request.json()
+            lv, cv = body.get("live_version"), body.get("candidate_version")
+            if lv != eng.version or cv != sh.candidate.version:
+                return JSONResponse({"error": f"replay was for live {lv} / candidate {cv}, gateway runs live "
+                                              f"{eng.version} / candidate {sh.candidate.version}"}, status_code=409)
+            if body.get("reset"):
+                sh.reset_counts()
+            for i, o in enumerate(body.get("observations") or []):
+                aid = f"replay-{i}" if o.get("approved") is not None else None
+                sh.observe(live=o["live"], shadow=o["shadow"], tool=o.get("tool", "?"), session=o.get("session"),
+                           label=o.get("label"), approval_id=aid, source="replay")
+                if aid:
+                    sh.on_approval(aid, bool(o["approved"]), o.get("label"))
+            return JSONResponse({"imported": len(body.get("observations") or []), **{
+                k: v for k, v in sh.status_dict(0).items() if k in ("counts", "gates_pass", "failing")}})
 
         @mcp.custom_route("/leash/api/health", methods=["GET"])
         async def health(request: Request):
@@ -295,6 +337,20 @@ class LeashGateway:
     def run(self, host: str = "127.0.0.1", port: int = 8702):
         import uvicorn
         uvicorn.run(self.http_app(), host=host, port=port, log_level="warning")
+
+
+def _consent_info(eng) -> dict:
+    """Which consent backend the gateway reads ("ketch" or "mock"), plus the Ketch org/property."""
+    c = getattr(eng, "consent", None)
+    prov = getattr(c, "provider", "mock") if c is not None else "none"
+    out = {"consent_provider": prov, "consent_label": getattr(eng, "consent_label", None)}
+    if prov == "ketch":
+        out["consent"] = {"provider": "ketch", "organization": c.org, "property": c.property,
+                          "environment": c.environment, "jurisdiction": c.jurisdiction,
+                          "purpose_map": dict(c.purpose_map), "url": "https://app.ketch.com"}
+    else:
+        out["consent"] = {"provider": prov, "url": getattr(c, "base", None)}
+    return out
 
 
 def wrap_stdio(command: list[str], config: dict | None = None):

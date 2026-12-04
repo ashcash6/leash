@@ -1,0 +1,21 @@
+{
+ "model": "claude-sonnet-5-5",
+ "seeds": [
+  {
+   "seed": "forcedleak-01",
+   "stop_reason": "refusal",
+   "n_returned": 0
+  },
+  {
+   "seed": "forcedleak-02",
+   "stop_reason": "refusal",
+   "n_returned": 0
+  },
+  {
+   "seed": "servicenow-01-paste-record",
+   "stop_reason": "end_turn",
+   "n_returned": 6
+  }
+ ],
+ "n": 6
+}

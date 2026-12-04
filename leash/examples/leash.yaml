@@ -53,3 +53,12 @@ policies:
   - id: least-privilege-read   # agent reads only what triggering user can read
     when: {reader: records, record_not_visible_to: triggering_user}
     action: redact
+# Shadow mode: the candidate policy set judges every call next to the enforcing one and logs what it
+# would decide, without enforcing. Promote it (dashboard, POST /leash/api/shadow/promote or
+# `leash shadow promote`) only once these gates pass; the promotion is written to the audit log.
+shadow:
+  policy_file: candidate.yaml      # relative to this config file
+  gates:
+    min_decisions: 50
+    max_false_positive_rate: 0.01
+    require_zero_missed: [canary-tripwire, untrusted-destination]

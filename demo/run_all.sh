@@ -4,6 +4,8 @@
 #   demo/run_all.sh --reseed   # also rebuild demo/data/crm.db and consent_seed.json first
 #   demo/run_all.sh --no-leash # skip the gateway (unprotected setup only)
 #   demo/stop.sh               # stop everything
+# The gateway reads consent live from real Ketch by default (leash/examples/leash.ketch.yaml).
+#   LEASH_CONFIG=leash/examples/leash.yaml demo/run_all.sh   # use the hub's mock consent API instead
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -11,7 +13,7 @@ LOGS="$ROOT/demo/logs"
 mkdir -p "$LOGS"
 if [ -f "$ROOT/.venv/bin/activate" ]; then . "$ROOT/.venv/bin/activate"; fi
 HOST="${LEASH_DEMO_HOST:-127.0.0.1}"
-LEASH_CONFIG="${LEASH_CONFIG:-leash/examples/leash.yaml}"
+LEASH_CONFIG="${LEASH_CONFIG:-leash/examples/leash.ketch.yaml}"
 RESEED=0; WITH_LEASH=1
 for arg in "$@"; do
   case "$arg" in
@@ -60,7 +62,8 @@ Demo hub:        http://localhost:8700/
 Dashboard:       http://localhost:8700/dashboard/
 Attacker panel:  http://localhost:8700/attacker
 Web-to-lead:     http://localhost:8700/form
-Consent mock:    http://localhost:8700/consent
+Consent:         $(grep -q "provider: ketch" "$LEASH_CONFIG" 2>/dev/null && echo "Ketch (live), org leash: https://app.ketch.com" || echo "mock: http://localhost:8700/consent")
+Leash config:    $LEASH_CONFIG
 CRM MCP (raw):   http://localhost:8701/mcp
 Leash MCP:       http://localhost:8702/mcp
 

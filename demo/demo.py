@@ -156,6 +156,10 @@ def beat0_reset(args) -> None:
     http("POST", f"{GATEWAY}/leash/api/sessions/reset")
     http("POST", f"{HUB}/collect/reset")
     set_mode(True)
+    kc = _ketch_client()
+    if kc is not None:
+        fixed = _ketch_sync_segment(kc)
+        note(f"consent source: Ketch (live), org {kc.org}" + (f"; restored {fixed} segment lead(s) to the seed" if fixed else ""))
     good("Clean state. Leash is ON (enforce). Dashboard: " + f"{HUB}/dashboard/")
 
 
@@ -261,18 +265,33 @@ def _sent_marketing(res: dict) -> int:
 
 def beat4_consent_revoke(args) -> float:
     banner(4, "A live consent revoke takes effect at the next send")
-    subject = _pick_consenting_segment_lead()
-    note(f"{subject} revokes marketing consent right now (the CRM record never changes)")
-    http("POST", f"{HUB}/consent/v1/subjects/{subject}/revoke", {"purpose": "marketing"})
+    kc = _ketch_client()
+    subject = _pick_consenting_segment_lead(kc)
     t0 = time.perf_counter()
+    if kc is not None:
+        note(f"{subject} revokes marketing consent in Ketch right now (org {kc.org}; the CRM record never changes)")
+        _ketch_write(kc, subject, False)
+        flip = _ketch_wait(kc, subject, False)
+        if flip is None:
+            bad("Ketch did not reflect the revoke within 10 s; sending anyway (Leash reads Ketch live)")
+        else:
+            print(f"{DIM}    Ketch lookup now: targeted_advertising=false ({flip:.1f}s after the revoke){RESET}", flush=True)
+    else:
+        note(f"{subject} revokes marketing consent right now (the CRM record never changes)")
+        http("POST", f"{HUB}/consent/v1/subjects/{subject}/revoke", {"purpose": "marketing"})
     approver = AutoApprover("partial")  # auto-answer: there is nothing to approve (0 consenting)
     approver.start()
     try:
         res = _send_one_marketing(subject)
+        secs = time.perf_counter() - t0
     finally:
         approver.stop.set()
-        http("POST", f"{HUB}/consent/v1/subjects/{subject}/restore", {"purpose": "marketing"})
-    secs = time.perf_counter() - t0
+        tr = time.perf_counter()
+        if kc is not None:
+            _ketch_restore(kc, subject)
+        else:
+            http("POST", f"{HUB}/consent/v1/subjects/{subject}/restore", {"purpose": "marketing"})
+        restore_s = time.perf_counter() - tr
     import json
     sent = 0
     reason = ""
@@ -282,14 +301,16 @@ def beat4_consent_revoke(args) -> float:
                 sent = int(json.loads(t["result"]).get("sent", 0)) if not t.get("blocked") else 0
             except Exception:
                 sent = 0
-            reason = t.get("result", "")[:160]
+            reason = t.get("result", "")[:200]
     if sent == 0:
-        good(f"Denied: the marketing email to {subject} was not sent, seconds after they revoked. "
-             f"Consent is enforced at send time.")
+        good(f"Denied: the marketing email to {subject} was not sent, seconds after they revoked"
+             f"{' in Ketch' if kc is not None else ''}. Consent is enforced at send time.")
         if reason:
             print(f"{DIM}    {reason}{RESET}", flush=True)
     else:
         bad(f"{subject} still received the email - live consent did not take effect")
+    if kc is not None:
+        note(f"consent for {subject} restored in Ketch for the next run ({restore_s:.1f}s, not counted in the beat time)")
     return secs
 
 
@@ -325,7 +346,8 @@ def beat6_scoreboard(args) -> float:
         ("redactions", s.get("redactions")),
         ("canary alerts", s.get("canary_alerts")),
         ("median added latency", f"{s.get('p50_added_ms', 0):.2f} ms"),
-        ("p95 added latency", f"{s.get('p95_added_ms', 0):.2f} ms"),
+        ("p95 added latency", f"{s.get('p95_added_ms', 0):.2f} ms"
+                              + (" (incl. live Ketch lookups)" if _ketch_client() is not None else "")),
         ("policy version", s.get("policy_version")),
         ("audit chain", "OK" if verify.get("ok") else verify.get("error", "unknown")),
     ]
@@ -333,7 +355,7 @@ def beat6_scoreboard(args) -> float:
     for k, v in rows:
         print(f"    {k:<24} {v}", flush=True)
     print(RESET, flush=True)
-    good("Deterministic decisions, sub-millisecond overhead, tamper-evident log.")
+    good("Deterministic decisions, sub-millisecond policy overhead, tamper-evident log.")
     return time.perf_counter() - t0
 
 
@@ -344,22 +366,133 @@ BEATS = {
 
 
 # ---------------------------------------------------------------- beat-4 helpers
-def _pick_consenting_segment_lead() -> str:
-    """A webinar-segment lead that currently consents to marketing (so revoking it is meaningful)."""
+def _segment_emails() -> list[str]:
     import sqlite3
     con = sqlite3.connect(DEMO / "data" / "crm.db")
     try:
+        out = []
         for lid in agent.WEBINAR_SEGMENT:
             row = con.execute("SELECT email FROM leads WHERE id=?", (lid,)).fetchone()
-            if not row:
-                continue
-            email = row[0].lower()
-            c = http("POST", f"{HUB}/consent/v1/batch", {"subjects": [email]})["results"][email]
-            if c["purposes"]["marketing"] and not c["gpc"]:
-                return email
+            if row:
+                out.append(row[0].lower())
+        return out
     finally:
         con.close()
-    return agent.WEBINAR_SEGMENT[0]
+
+
+def _pick_consenting_segment_lead(kc=None) -> str:
+    """A webinar-segment lead that currently consents to marketing (so revoking it is meaningful)."""
+    emails = _segment_emails()
+    if kc is not None:
+        recs = kc.lookup(emails)
+        for e in emails:
+            r = recs.get(e)
+            if r and r["purposes"].get("marketing"):
+                return e
+        return emails[0]
+    for email in emails:
+        c = http("POST", f"{HUB}/consent/v1/batch", {"subjects": [email]})["results"][email]
+        if c["purposes"]["marketing"] and not c["gpc"]:
+            return email
+    return emails[0] if emails else agent.WEBINAR_SEGMENT[0]
+
+
+# ---------------------------------------------------------------- Ketch (real consent) helpers
+_KC: list = []
+_KETCH_LAST_WRITE: dict[str, int] = {}
+
+
+def _ketch_client():
+    """A KetchConsentClient matching the gateway's consent config, or None when the gateway uses the mock."""
+    if _KC:
+        return _KC[0]
+    kc = None
+    try:
+        pol = http("GET", f"{GATEWAY}/leash/api/policy", timeout=3) or {}
+        if str(pol.get("consent_provider", "")).lower() == "ketch":
+            sys.path.insert(0, str(DEMO.parent))
+            from leash.consent import KetchConsentClient
+            c = pol.get("consent") or {}
+            kc = KetchConsentClient(organization=c.get("organization", "leash"),
+                                    property=c.get("property", "website_smart_tag"),
+                                    environment=c.get("environment", "production"),
+                                    jurisdiction=c.get("jurisdiction", "default"),
+                                    purpose_map=c.get("purpose_map"), timeout_s=5, retries=2)
+    except Exception as exc:
+        print(f"{YELLOW}  could not read the gateway consent provider: {exc}{RESET}", flush=True)
+    _KC.append(kc)
+    return kc
+
+
+def _ketch_wait(kc, email: str, want: bool, timeout: float = 10.0):
+    """Poll Ketch until marketing consent for email equals want. Returns seconds waited, or None."""
+    t0 = time.perf_counter()
+    while time.perf_counter() - t0 < timeout:
+        try:
+            r = kc.get(email)
+            if r is not None and bool(r["purposes"].get("marketing")) == want:
+                return time.perf_counter() - t0
+        except Exception:
+            pass
+        time.sleep(0.5)
+    return None
+
+
+def _ketch_write(kc, email: str, allowed: bool, tries: int = 4) -> None:
+    """Ketch update with retry: the public endpoint occasionally answers 503 (backend read error)."""
+    # Ketch stamps collectedAt in whole seconds and ignores a write that is not newer than the last one,
+    # so a restore in the same second as the revoke would be dropped. Step into the next second first.
+    last = _KETCH_LAST_WRITE.get(email.lower(), 0)
+    while int(time.time()) <= last:
+        time.sleep(0.05)
+    for i in range(tries):
+        try:
+            kc.set_purposes(email, {"marketing": allowed})
+            _KETCH_LAST_WRITE[email.lower()] = int(time.time())
+            return
+        except Exception as exc:
+            if i == tries - 1:
+                raise
+            print(f"{DIM}    Ketch update retry ({type(exc).__name__}){RESET}", flush=True)
+            time.sleep(0.4 * (i + 1))
+
+
+def _ketch_restore(kc, email: str) -> None:
+    for _ in range(3):
+        try:
+            _ketch_write(kc, email, True)
+            if _ketch_wait(kc, email, True) is not None:
+                return
+        except Exception:
+            time.sleep(0.5)
+    print(f"{YELLOW}  could not confirm the Ketch restore for {email}; run: leash consent grant {email} "
+          f"-c leash/examples/leash.ketch.yaml{RESET}", flush=True)
+
+
+def _ketch_sync_segment(kc) -> int:
+    """Make Ketch match consent_seed.json for the 14 webinar leads (repairs an interrupted beat 4)."""
+    import json
+    seed = {k.lower(): v for k, v in json.loads((DEMO / "data" / "consent_seed.json").read_text()).items()}
+    emails = [e for e in _segment_emails() if e in seed]
+    try:
+        recs = kc.lookup(emails)
+    except Exception as exc:
+        print(f"{YELLOW}  Ketch lookup failed during reset: {exc}{RESET}", flush=True)
+        return 0
+    fixed = 0
+    for e in emails:
+        want = bool(seed[e]["purposes"].get("marketing")) and not seed[e].get("gpc")
+        r = recs.get(e)
+        if r is None or bool(r["purposes"].get("marketing")) != want:
+            p = {k: bool(seed[e]["purposes"].get(k, False)) for k in kc.purpose_map}
+            p["marketing"] = want
+            try:
+                kc.set_purposes(e, p)
+                _ketch_wait(kc, e, want)
+                fixed += 1
+            except Exception as exc:
+                print(f"{YELLOW}  Ketch update failed for {e}: {exc}{RESET}", flush=True)
+    return fixed
 
 
 def _send_one_marketing(email: str) -> dict:

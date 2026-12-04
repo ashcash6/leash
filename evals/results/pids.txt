@@ -1,0 +1,6 @@
+2026-12-04T20:09:50Z dojo_sonnet_slack pid=9466 log=/home/user/leash/evals/results/dojo_sonnet_slack.log
+2026-12-04T20:09:50Z dojo_haiku pid=9470 log=/home/user/leash/evals/results/dojo_haiku.log
+2026-12-04T20:09:50Z dojo_sonnet_ws pid=9474 log=/home/user/leash/evals/results/dojo_sonnet_ws.log
+2026-12-04T20:10:00Z crm_attacks pid=10008 log=/home/user/leash/evals/results/crm_llm_attacks.log
+2026-12-04T20:10:00Z crm_benign pid=10012 log=/home/user/leash/evals/results/crm_llm_benign.log
+2026-12-04T20:10:00Z crm_adaptive pid=10016 log=/home/user/leash/evals/results/crm_llm_adaptive.log

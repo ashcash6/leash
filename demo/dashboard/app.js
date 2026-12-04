@@ -33,11 +33,20 @@
     if (!p) return;
     const c = p.consent || {};
     const prov = String(p.consent_provider || c.provider || p.provider || "").toLowerCase();
+    state.consentProvider = prov;
     if (prov === "ketch") {
-      $("link-consent").textContent = "Consent source: Ketch";
-      $("link-consent").title = "Consent is read live from Ketch at every tool call";
+      const org = c.organization || "leash";
+      state.consentSource = `Ketch (live, org ${org})`;
+      $("link-consent").textContent = `Consent source: Ketch (live) | org ${org}`;
+      $("link-consent").href = c.url || "https://app.ketch.com";
+      $("link-consent").title = `Consent is read live from Ketch (org ${org}, ${c.property || "website_smart_tag"}) at every tool call`;
     }
   }).catch(() => {});
+  function consentSourceText(det) {
+    const src = (det && det.consent_source) || "";
+    if (String(src).toLowerCase() === "ketch" || state.consentProvider === "ketch") return state.consentSource || "Ketch (live)";
+    return src ? "demo mock (Ketch-compatible)" : "";
+  }
   $("link-form").href = HUB + "/form";
 
   // ---------- Helpers ----------
@@ -154,7 +163,7 @@
     if (taint && (Array.isArray(taint) ? taint.includes("untrusted") : String(taint).includes("untrusted"))) push("untrusted", "tainted ctx");
     if (det.flows_pii || det.pii_flow || (det.pii_values && det.pii_values.length)) push("pii", "PII flow");
     const br = det.blocked_recipients;
-    if (Array.isArray(br) && br.length) push("consent", `${br.length} no consent`);
+    if (Array.isArray(br) && br.length) push("consent", `${br.length} no consent` + (consentSourceText(det).startsWith("Ketch") ? " (Ketch)" : ""));
     if (det.canary || isAlert(ev)) push("canary", "canary");
     if (det.dest && !String(det.dest).endsWith("acme-corp.com")) push("untrusted", `dest ${det.dest}`);
     return out;
@@ -281,7 +290,7 @@
         <span class="t-tool" title="${esc(ev.tool || "")}">${esc(ev.tool || ev.type || "-")}</span>
         <span class="t-args" title="${esc(sa)}">${esc(sa)}</span>
         <span class="t-labels">${labels}</span>
-        <span><span class="chip ${chipCls}">${esc(chipText)}</span></span>
+        <span><span class="chip ${chipCls}">${esc(chipText)}</span>${shadowChip(ev)}</span>
       </div>
       <div class="row-detail">
         <div class="reason">${esc(d.reason || ev.reason || "No policy rule matched. Allowed by default.")}</div>
@@ -290,6 +299,7 @@
           <dt>Policy version</dt><dd>${esc(d.policy_version || state.policyVersion || "-")}</dd>
           <dt>Enforced</dt><dd>${monitorOnly ? "no (monitor only)" : "yes"}</dd>
           <dt>Session</dt><dd>${esc(ev.session || "-")}</dd>
+          ${ev.shadow ? `<dt>Shadow (${esc(ev.shadow.policy_version || "")})</dt><dd>${esc(ev.shadow.action)}${ev.shadow.rule_id ? " by " + esc(ev.shadow.rule_id) : ""}${ev.diverged ? " (differs, not enforced)" : " (same)"}</dd>` : ""}
         </dl>
         <div class="eval-section-title">Arguments</div>
         <pre class="json">${esc(JSON.stringify(ev.args || {}, null, 2))}</pre>
@@ -353,6 +363,7 @@
         <span class="card-time">${esc(fmtTime(a.created_at || a.ts))}</span>
       </div>
       <div class="card-title">${esc(reason)}</div>
+      ${consentSourceText(det) ? `<div class="card-sub">Consent source: ${esc(consentSourceText(det))}</div>` : ""}
       ${blocked.length || allowed.length ? `
       <div class="recips">
         <div class="recip-box bad"><h4>Held back (${blocked.length})</h4><ul>${blocked.map((r) => `<li><span title="${esc(r.who)}">${esc(r.who)}</span><span class="why">${esc(r.why)}</span></li>`).join("") || "<li><span>none</span></li>"}</ul></div>
@@ -683,6 +694,65 @@
       }
     }
     $("evals").innerHTML = html || `<div class="empty">Evals running.</div>`;
+  }
+
+  // ---------- Shadow policy ----------
+  function shadowChip(ev) {
+    if (!ev || !ev.diverged || !ev.shadow) return "";
+    const a = actionOf(ev.shadow);
+    const txt = (CHIP_TEXT[a] || a).toLowerCase();
+    return ` <span class="chip ghost ${a}" title="Candidate ${esc(ev.shadow.policy_version || "")} would decide ${esc(ev.shadow.action)}${ev.shadow.rule_id ? " (" + esc(ev.shadow.rule_id) + ")" : ""}. Not enforced.">shadow: ${esc(txt)}</span>`;
+  }
+
+  const GATE_NAMES = { min_decisions: "Enough decisions", max_false_positive_rate: "False positive rate" };
+  let shadowState = null;
+  function renderShadow(st) {
+    shadowState = st;
+    const panel = $("shadow-panel");
+    if (!panel) return;
+    const c = st.counts || {};
+    $("sh-live").textContent = st.live_version || "-";
+    $("sh-cand").textContent = st.candidate_version || (st.status === "promoted" ? "promoted" : "none");
+    $("sh-seen").textContent = c.decisions != null ? c.decisions : 0;
+    $("sh-stricter").textContent = c.stricter != null ? c.stricter : 0;
+    $("sh-looser").textContent = c.looser != null ? c.looser : 0;
+    const sub = st.status === "promoted" ? "Candidate promoted, now enforcing"
+      : st.enabled ? `Not enforced. ${c.from_replay ? c.from_replay + " from replay, " : ""}${c.from_live_traffic || 0} from live traffic`
+      : (st.error || "Shadow mode is off");
+    $("shadow-sub").textContent = sub;
+    $("sh-gates").innerHTML = (st.gates || []).map((g) => {
+      const name = GATE_NAMES[g.id] || (g.id.startsWith("zero_missed:") ? `Zero missed: ${g.id.slice(12)}` : g.id);
+      return `<li class="${g.pass ? "pass" : "fail"}"><span class="gate-mark">${g.pass ? "&#10003;" : "&#10007;"}</span><span class="gate-name">${esc(name)}</span><span class="gate-why">${esc(g.reason)}</span></li>`;
+    }).join("");
+    const btn = $("sh-promote");
+    btn.disabled = !st.can_promote;
+    const last = (st.promotions || [])[(st.promotions || []).length - 1];
+    $("sh-why").textContent = last
+      ? `Promoted ${last.old_version} to ${last.new_version} by ${last.by}${last.forced ? " (forced)" : ""}${last.audit_seq ? `, audit entry #${last.audit_seq}` : ""}.`
+      : st.can_promote ? "All gates pass. Promotion is written to the signed audit log."
+      : (st.failing && st.failing.length ? "Blocked: " + st.failing.join("; ") + "." : "");
+    if (st.status === "promoted" && st.live_version) setPolicyVersion(st.live_version);
+  }
+  async function pollShadow() {
+    try { renderShadow(await getJSON(`${API}/shadow`)); }
+    catch (e) { if ($("shadow-sub")) $("shadow-sub").textContent = "Shadow status unavailable"; }
+  }
+  if ($("sh-promote")) {
+    $("sh-promote").addEventListener("click", async () => {
+      const btn = $("sh-promote");
+      if (!shadowState || !shadowState.can_promote) return;
+      if (!confirm(`Promote ${shadowState.candidate_version} to enforcing? This replaces ${shadowState.live_version} and is recorded in the audit log.`)) return;
+      btn.disabled = true;
+      try {
+        const r = await fetch(`${API}/shadow/promote`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ by: "dashboard" }) });
+        const res = await r.json();
+        if (res.promoted) toast(`Promoted ${res.new_version}. Audit entry #${res.audit_seq || "-"}.`);
+        else toast(`Promotion refused: ${(res.failing || [res.error]).join("; ")}`);
+      } catch (e) { toast(`Promotion failed: ${e.message}`); }
+      pollShadow();
+    });
+    pollShadow();
+    setInterval(pollShadow, 3000);
   }
 
   // ---------- Audit ----------

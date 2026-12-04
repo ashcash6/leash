@@ -177,12 +177,16 @@ def _label_targets(obj) -> list[dict]:
 class LeashEngine:
     def __init__(self, config: dict | None = None, consent_client: ConsentClient | None = None,
                  audit: AuditLog | str | None = None, on_event: Callable[[dict], None] | None = None,
-                 approver: Callable[..., Any] | None = None):
+                 approver: Callable[..., Any] | None = None, base_dir=None):
         self.config = PolicyConfig(config or {})
         self.version = self.config.version
         ccfg = self.config.raw.get("consent") or {}
         if consent_client is None and ccfg:
             consent_client = make_consent_client(ccfg)
+        shadow_cfg = self.config.raw.get("shadow") or None
+        if shadow_cfg and shadow_cfg.get("enabled", True) and consent_client is not None:
+            from .shadow import MemoConsent
+            consent_client = MemoConsent(consent_client)   # live and shadow share one lookup per call
         self.consent = consent_client
         self.consent_label = getattr(consent_client, "label", None) or "the consent API"
         self.label_on_read = bool(ccfg.get("label_on_read", True))
@@ -206,11 +210,19 @@ class LeashEngine:
         self._stats_lock = threading.Lock()
         self.stats = collections.Counter()
         self.latencies_ms: collections.deque = collections.deque(maxlen=5000)
+        self._promote_lock = threading.Lock()
+        self.shadow = None
+        if shadow_cfg and shadow_cfg.get("enabled", True):
+            from pathlib import Path
+            from .shadow import ShadowTracker
+            self.shadow = ShadowTracker(self, shadow_cfg, Path(base_dir) if base_dir else None)
 
     # ------------------------------------------------------------ construction
 
     @classmethod
     def from_yaml(cls, path, **kw) -> "LeashEngine":
+        from pathlib import Path
+        kw.setdefault("base_dir", Path(path).resolve().parent)
         return cls(load_yaml(path), **kw)
 
     def new_session(self, user: str | None = None, session_id: str | None = None) -> Session:
@@ -253,7 +265,8 @@ class LeashEngine:
             except Exception:
                 pass
 
-    def _record(self, session: Session, tool: str, args, d: Decision, phase: str) -> None:
+    def _record(self, session: Session, tool: str, args, d: Decision, phase: str,
+                shadow: dict | None = None) -> None:
         with self._stats_lock:
             if phase == "call":
                 self.stats["calls"] += 1
@@ -266,13 +279,26 @@ class LeashEngine:
             try:
                 self.audit.append(policy_version=d.policy_version, session=session.id, user=session.user,
                                   tool=tool, args=args, decision=d.action, rule_id=d.rule_id,
-                                  reason=d.reason, extra={"phase": phase, "enforced": d.enforced})
+                                  reason=d.reason, extra=self._audit_extra(phase, d, shadow))
             except Exception:
                 pass
-        self._emit(session, {"type": "decision", "phase": phase, "tool": tool, "args": args,
-                             "decision": d.to_dict()})
+        ev = {"type": "decision", "phase": phase, "tool": tool, "args": args, "decision": d.to_dict()}
+        if shadow is not None:
+            ev["shadow"] = {k: shadow[k] for k in ("action", "rule_id", "reason", "policy_version")}
+            ev["diverged"] = shadow["diverged"]
+            if shadow.get("kind"):
+                ev["shadow"]["kind"] = shadow["kind"]
+        self._emit(session, ev)
         if d.alert:
             self._emit(session, {"type": "alert", "tool": tool, "args": args, "decision": d.to_dict()})
+
+    @staticmethod
+    def _audit_extra(phase: str, d: Decision, shadow: dict | None) -> dict:
+        extra = {"phase": phase, "enforced": d.enforced}
+        if shadow is not None:
+            extra["shadow"] = {"action": shadow["action"], "rule_id": shadow["rule_id"],
+                               "policy_version": shadow["policy_version"], "diverged": shadow["diverged"]}
+        return extra
 
     def _time(self, ms: float) -> None:
         with self._stats_lock:
@@ -304,14 +330,30 @@ class LeashEngine:
         t0 = time.perf_counter()
         args = dict(args or {})
         self._emit(session, {"type": "call", "tool": tool, "args": args})
-        d = self._evaluate_call(session, tool, args)
+        sh = self.shadow if self.shadow is not None and self.shadow.active else None
+        memo = self.consent if sh is not None and hasattr(self.consent, "begin") else None
+        if memo is not None:
+            memo.begin()
+        try:
+            d = self._evaluate_call(session, tool, args)
+            sd = sh.evaluate(session, tool, args)[0] if sh is not None else None
+        finally:
+            if memo is not None:
+                memo.end()
         card_args = d.details.pop("sanitized_args", None) or args
         if d.action == "require_approval" and d.enforced:
             a = self.approvals.create(session.id, session.user, tool, card_args, d)
             d.details["approval_id"] = a.id
         session.history.append({"tool": tool, "action": d.action, "rule_id": d.rule_id, "ts": time.time()})
+        shadow = None
+        if sd is not None:
+            shadow = sh.compact(sd)
+            shadow.update(sh.observe(
+                live={"action": d.action, "rule_id": d.rule_id, "matched_rules": d.details.get("matched_rules")},
+                shadow=shadow, tool=tool, session=session.id, label=getattr(sh, "label", None),
+                approval_id=d.details.get("approval_id"), source=getattr(sh, "source", "live")))
         self._time((time.perf_counter() - t0) * 1000)
-        self._record(session, tool, args, d, "call")
+        self._record(session, tool, args, d, "call", shadow)
         if d.action == "require_approval" and d.enforced:
             self._emit(session, {"type": "approval", "status": "pending", "tool": tool, "args": args,
                                  "approval": self.approvals.get(d.details["approval_id"]).to_dict(),
@@ -1024,6 +1066,8 @@ class LeashEngine:
             d = self._decision("block", a.rule_id or "approval", reason + " Original concern: " + a.reason,
                                {"approval_id": approval_id})
         self.approval_decisions[approval_id] = d
+        if self.shadow is not None:
+            self.shadow.on_approval(approval_id, a.status == "approved", getattr(self.shadow, "label", None))
         self._record(session, a.tool, a.final_args or a.args, d, "approval")
         self._emit(session, {"type": "approval", "status": a.status, "approval": a.to_dict(), "tool": a.tool,
                              "decision": d.to_dict()})
@@ -1032,6 +1076,49 @@ class LeashEngine:
     def expire_approval(self, session: Session, approval_id: str) -> Decision:
         self.approvals.expire(approval_id)
         return self.resolve_approval(session, approval_id, False, by="timeout")
+
+    # ------------------------------------------------------------ shadow promotion
+
+    def promote_shadow(self, by: str = "unknown", force: bool = False) -> dict:
+        """Make the shadow candidate the enforcing policy set, if its gates pass (or force).
+        Writes a signed `policy_promotion` audit entry. Returns {promoted, ...}."""
+        sh = self.shadow
+        if sh is None or not sh.active:
+            return {"promoted": False, "error": "no shadow candidate is running",
+                    "failing": [sh.error] if sh is not None and sh.error else []}
+        with self._promote_lock:
+            ok, failing = sh.gates_pass()
+            if not ok and not force:
+                return {"promoted": False, "error": "confidence gates have not passed", "failing": failing,
+                        "gates": sh.gates()}
+            old, cand = self.version, sh.candidate
+            gates = sh.gates()
+            counts = sh.status_dict()["counts"]
+            self.config = cand
+            self.version = cand.version
+            self.canaries = CanaryRegistry(cand.canaries)
+            rec = {"old_version": old, "new_version": cand.version, "by": by, "forced": bool(force and not ok),
+                   "gates_pass": ok, "failing": failing, "gates": gates, "counts": counts,
+                   "policy_file": sh.policy_file, "ts": time.time()}
+            entry = None
+            if self.audit is not None:
+                entry = self.audit.append(
+                    policy_version=cand.version, session="-", user=by, tool="leash/policy",
+                    args={"old_version": old, "new_version": cand.version, "policy_file": sh.policy_file},
+                    decision="policy_promotion", rule_id=None,
+                    reason=(f"Policy {cand.version} promoted to enforcing (was {old}) by {by}"
+                            + (", FORCED with failing gates: " + "; ".join(failing) if rec["forced"] else
+                               ", all confidence gates passed") + "."),
+                    extra={"old_version": old, "new_version": cand.version, "promoted_by": by,
+                           "forced": rec["forced"], "gates": gates, "counts": counts},
+                    entry_type="policy_promotion")
+                rec["audit_seq"] = entry["seq"]
+                rec["audit_hash"] = entry["entry_hash"]
+            sh.promotions.append(rec)
+            sh.status = "promoted"
+            sh.evaluator = None
+        self._emit(None, {"type": "policy_promotion", **rec})
+        return {"promoted": True, **rec}
 
     @staticmethod
     def _diff_summary(before: dict, after: dict) -> str:

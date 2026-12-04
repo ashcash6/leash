@@ -72,7 +72,8 @@ class AuditLog:
                 self.last_hash = e["entry_hash"]
 
     def append(self, *, policy_version: str, session: str, user: str, tool: str, args, decision: str,
-               rule_id: str | None, reason: str, extra: dict | None = None) -> dict:
+               rule_id: str | None, reason: str, extra: dict | None = None,
+               entry_type: str | None = None) -> dict:
         with self._lock:
             entry = {
                 "seq": self.seq + 1,
@@ -89,6 +90,8 @@ class AuditLog:
             }
             if extra:
                 entry["extra"] = extra
+            if entry_type:
+                entry["type"] = entry_type      # e.g. "policy_promotion"; plain decisions carry no type
             h = digest(entry)
             entry["entry_hash"] = h
             entry["signature"] = self.key.sign(bytes.fromhex(h)).hex()

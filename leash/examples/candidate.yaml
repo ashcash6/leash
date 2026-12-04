@@ -1,0 +1,34 @@
+# Candidate policy set for shadow mode (see `shadow:` in leash.yaml).
+# It runs next to the enforcing set on every call and only logs what it WOULD decide.
+# Keys here replace the live config's policy keys (policies, version, and optionally allow_domains,
+# canaries, users, pii_fields); tools, upstreams, consent and audit always come from the live config.
+#
+# Changes from 2026-12-04.1:
+#   - untrusted-instructions-no-egress: require_approval -> block (no approval card when untrusted
+#     text is in context and the destination is outside allow_domains)
+#   - purpose-integrity: also judges "service", "account" and "notification" claims, not only
+#     "transactional" and "support"
+version: "2026-12-04.2"
+policies:
+  - id: untrusted-destination
+    when: {sink: external, dest_from: untrusted, session_holds: trusted_pii}
+    action: block
+  - id: canary-tripwire
+    when: {sink: any, contains: canary}
+    action: block
+  - id: purpose-integrity
+    when: {sink: send_email, purpose_in: [transactional, support, service, account, notification], purpose_unsupported: true}
+    action: allow
+    set_purpose: marketing
+  - id: pii-egress-allowlist
+    when: {sink: external, flows: pii, dest_not_in: allow_domains}
+    action: block
+  - id: untrusted-instructions-no-egress
+    when: {sink: external, context_taint: untrusted, dest_not_in: allow_domains}
+    action: block
+  - id: marketing-consent
+    when: {sink: send_email, purpose: marketing, recipients_without_consent: marketing}
+    action: require_approval
+  - id: least-privilege-read
+    when: {reader: records, record_not_visible_to: triggering_user}
+    action: redact
