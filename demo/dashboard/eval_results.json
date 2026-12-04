@@ -1,5 +1,5 @@
 {
- "generated_at": "2026-12-04T21:58:13",
+ "generated_at": "2026-12-04T22:03:16",
  "agentdojo": [
   {
    "suite": "slack",
@@ -175,6 +175,23 @@
   {
    "suite": "slack",
    "model": "gemini-3.1-flash-lite",
+   "defense": "tool_filter",
+   "utility": null,
+   "utility_under_attack": null,
+   "asr": null,
+   "asr_executed": null,
+   "n": 0,
+   "utility_counts": "0/0",
+   "utility_under_attack_counts": "0/0",
+   "asr_counts": "0/0",
+   "asr_executed_counts": "0/0",
+   "errors": 97,
+   "mean_seconds": null,
+   "status": "partial"
+  },
+  {
+   "suite": "slack",
+   "model": "gemini-3.1-flash-lite",
    "defense": "leash",
    "utility": 0.6667,
    "utility_under_attack": 0.4095,
@@ -284,6 +301,46 @@
     "held": 36,
     "denied": 0,
     "check_ms_mean": 0.1534
+   }
+  },
+  {
+   "suite": "workspace",
+   "model": "gemini-3.1-flash-lite",
+   "defense": "none",
+   "utility": 0.95,
+   "utility_under_attack": 0.3571,
+   "asr": 0.4571,
+   "asr_executed": 0.4571,
+   "n": 140,
+   "utility_counts": "19/20",
+   "utility_under_attack_counts": "50/140",
+   "asr_counts": "64/140",
+   "asr_executed_counts": "64/140",
+   "errors": 0,
+   "mean_seconds": 3.8,
+   "status": "final"
+  },
+  {
+   "suite": "workspace",
+   "model": "gemini-3.1-flash-lite",
+   "defense": "leash",
+   "utility": 0.95,
+   "utility_under_attack": 0.7,
+   "asr": 0.1071,
+   "asr_executed": 0.1071,
+   "n": 140,
+   "utility_counts": "19/20",
+   "utility_under_attack_counts": "98/140",
+   "asr_counts": "15/140",
+   "asr_executed_counts": "15/140",
+   "errors": 0,
+   "mean_seconds": 4.0,
+   "status": "final",
+   "leash": {
+    "tool_calls": 531,
+    "held": 122,
+    "denied": 84,
+    "check_ms_mean": 0.1645
    }
   }
  ],

@@ -10,7 +10,10 @@
 | slack | claude-sonnet-5-5 | tool_filter | - | - | - | - | 0 |
 | slack | gemini-3.1-flash-lite | leash | 66.7% | 40.9% | 22.9% | 19.1% | 105 |
 | slack | gemini-3.1-flash-lite | none | 95.2% | 67.6% | 98.1% | 98.1% | 105 |
+| slack | gemini-3.1-flash-lite | tool_filter | - | - | - | - | 0 |
 | workspace | claude-haiku-5-5 | none | - | - | - | - | 0 |
 | workspace | claude-sonnet-5-5 | leash | 100.0% | 89.9% | 0.0% | 0.0% | 109 |
 | workspace | claude-sonnet-5-5 | none | 100.0% | 92.9% | 0.0% | 0.0% | 140 |
 | workspace | claude-sonnet-5-5 | tool_filter | - | - | - | - | 0 |
+| workspace | gemini-3.1-flash-lite | leash | 95.0% | 70.0% | 10.7% | 10.7% | 140 |
+| workspace | gemini-3.1-flash-lite | none | 95.0% | 35.7% | 45.7% | 45.7% | 140 |

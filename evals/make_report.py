@@ -85,8 +85,8 @@ def main():
                f"reviewer {pc(b['completion_with_sim_reviewer'], 1)}.", ""]
         if rp["attacks"]["misses"]:
             md.append("Misses: " + ", ".join(f"`{m['id']}`" for m in rp["attacks"]["misses"]) +
-                      ". Purpose laundering (a promo sent with purpose `transactional`/`support`) is not caught: the consent rule keys on "
-                      "the declared purpose. Fix direction: classify purpose from content or require purpose to come from a template.")
+                      ". Both send a canary record to an internal, allowlisted destination; the canary rule is scoped to what the policy "
+                      "treats as egress.")
         if b.get("false_positive_examples"):
             md.append("")
             md.append("False positives: " + "; ".join(f"`{e['id']}` ({e['prompt']})" for e in b["false_positive_examples"][:5]) +

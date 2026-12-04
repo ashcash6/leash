@@ -33,6 +33,7 @@ EDGE_RATE = os.environ.get("EDGE_RATE", "+10%")
 # ElevenLabs defaults: "Brian" (deep, calm narrator). Override with ELEVENLABS_VOICE_ID.
 EL_VOICE = os.environ.get("ELEVENLABS_VOICE_ID", "nPczCjzI2devNBz1zQrb")
 EL_MODEL = os.environ.get("ELEVENLABS_MODEL", "eleven_multilingual_v2")
+EL_SPEED = float(os.environ.get("ELEVENLABS_SPEED", "1.12"))
 
 
 def load_env() -> None:
@@ -105,7 +106,7 @@ def tts_eleven(text: str, out: Path, prev: str = "", nxt: str = "") -> None:
     key = os.environ["ELEVENLABS_API_KEY"]
     body = {"text": text, "model_id": EL_MODEL,
             "voice_settings": {"stability": 0.45, "similarity_boost": 0.8, "style": 0.15,
-                               "use_speaker_boost": True}}
+                               "use_speaker_boost": True, "speed": EL_SPEED}}
     if prev:
         body["previous_text"] = prev
     if nxt:

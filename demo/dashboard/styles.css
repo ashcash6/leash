@@ -380,3 +380,5 @@ table.evt td { padding: 4px 5px; }
 .ck.ask { color: #ffc560; border-color: rgba(245,165,36,.6); background: rgba(245,165,36,.08); }
 .ck.fixed { color: #9cc0ff; border-color: rgba(76,141,255,.55); background: rgba(76,141,255,.08); }
 .ck.na { opacity: .55; }
+table.evt td.lbl { max-width: none; white-space: normal; }
+table.evt td.leash { background: rgba(47,107,255,.12); font-weight: 700; }

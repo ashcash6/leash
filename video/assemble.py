@@ -25,7 +25,8 @@ FPS = 30
 LEAD = 0.25       # silence before the voice in each segment
 TAIL = 0.55       # picture after the voice ends
 MAX_SPEED = 1.4
-ORDER = ["hook", "intro", "beat1", "beat2", "beat3", "beat4", "beat5", "beat6", "close"]
+ORDER = ["hook", "intro", "consent_off", "consent_on", "revoke", "attack_off", "attack_on", "canary", "audit",
+         "results", "checks", "close"]
 ENC = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p", "-r", str(FPS),
        "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2"]
 
@@ -58,9 +59,9 @@ HOOK = """<div class="kicker">ForcedLeak &middot; Salesforce Agentforce &middot;
  <div class="s">Noma Security, CVSS 9.4. The AI agent read the form and followed them.</div></div>
 <div class="item {b}"><div class="h">Lead emails sent to a domain bought for <em>about $5</em></div>
  <div class="s">The attacker re-registered an expired, allowlisted domain. Salesforce patched with Trusted URL allowlists.</div></div>
-<div class="item {c}"><div class="h">ServiceNow Now Assist, November 2025: a similar attack</div>
- <div class="s">It worked with prompt injection protection on. The response: a documentation update.</div></div>
-<div class="src">Sources: Noma Security (Sept 2025), AppOmni (Nov 2025)</div>"""
+<div class="item {c}"><div class="h">Consent would not stop this. <em>Provenance</em> plus destination control would.</div>
+ <div class="s">Text from an untrusted form field set a new destination for trusted CRM data.</div></div>
+<div class="src">Source: Noma Security (Sept 2025)</div>"""
 
 CLOSE = """<div class="logo"><i>L</i>Leash</div>
 <div class="tag" style="margin-top:44px">Every customer record carries its provenance and its consent.<br>Leash enforces both at every tool call.</div>
@@ -82,7 +83,7 @@ async def render_cards(out: Path) -> dict[str, list[Path]]:
     from playwright.async_api import async_playwright
     out.mkdir(parents=True, exist_ok=True)
     pages = {
-        "hook": [HOOK.format(a="", b="off", c="off"), HOOK.format(a="", b="", c="off"), HOOK.format(a="", b="", c="")],
+        "hook": [HOOK.format(a="", b="", c="")],
         "close": [CLOSE.format(a="off"), CLOSE.format(a="")],
     }
     res: dict[str, list[Path]] = {}
@@ -203,7 +204,8 @@ def main() -> None:
     for name, d, _ in report:
         marks[name] = (t, d)
         t += d
-    picks = {"hook": 0.85, "beat1": 0.9, "beat2": 0.7, "beat3": 0.55, "beat5": 0.8, "beat6": 0.85, "close": 0.9}
+    picks = {"hook": 0.85, "intro": 0.6, "consent_off": 0.8, "consent_on": 0.55, "revoke": 0.8, "attack_off": 0.9,
+             "attack_on": 0.8, "canary": 0.8, "audit": 0.9, "results": 0.7, "checks": 0.7, "close": 0.9}
     for name, frac in picks.items():
         s, d = marks[name]
         run(["ffmpeg", "-y", "-v", "error", "-ss", f"{s + d * frac:.2f}", "-i", str(tmp), "-frames:v", "1",

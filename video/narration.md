@@ -8,47 +8,48 @@ Lines starting with a tag are conditional, decided by tts.py at render time:
 - `[shadow]` spoken only when the dashboard has a "Shadow policy" panel
 
 Rules (POSITIONING.md): no em dashes, plain words, attack numbers only next to CaMeL, FIDES and Invariant.
-Numbers below come from evals/results/RESULTS.md sections 1 and 2 (deterministic replays).
-If the approval card shows numbers other than 14 / 3 / 11, edit beat3 before the final render.
+Numbers in `results` were checked against evals/results/RESULTS.md (sections 3, 5, 6) and the raw JSON
+on Dec 4; record.py reads the same files at render time and warns if they no longer match.
 
 ## hook
-In September 2025, researchers hid instructions in a Salesforce web-to-lead form.
-The agent followed them and sent lead emails to a domain the attacker bought for about five dollars.
-Two months later, a similar attack hit ServiceNow. Their answer was a documentation update.
+In September 2025, hidden instructions in a Salesforce web-to-lead form made its AI agent send lead emails to a domain bought for five dollars.
 
 ## intro
 This is Leash. Injected text can't move your customer data, and no record moves against its own consent.
 
-## beat1
-Here's a demo CRM with Leash switched to monitor only.
-A stranger's web form hides instructions, and our scripted, compromised agent follows them.
-Lead emails pour into the attacker's server.
+## consent_off
+A well-behaved agent emails a webinar invite to 14 leads.
+Three opted out, but it can't see consent, so they get it anyway.
 
-## beat2
-Same attack, Leash on. Blocked.
-The reason is right on the card. An untrusted web-form field tried to set a new destination for trusted CRM data.
-Plain code made that call, not another model.
+## consent_on
+[ketch] With Leash, consent comes live from Ketch. 14 leads, 3 opted out. Approve the other 11?
+[mock] With Leash, consent comes live from a Ketch-compatible API. 14 leads, 3 opted out. Approve the other 11?
+It also drops fields the send doesn't need. One click.
 
-## beat3
-Now a real job. Email a webinar invite to 14 leads.
-[ketch] Leash pulls each person's consent live from Ketch.
-[mock] Leash pulls each person's consent live from a Ketch-compatible consent API.
-Three opted out. So instead of a dead end, it asks: send to the other eleven? One click.
+## revoke
+[ketch] Now a lead revokes consent in Ketch. The very next send to them is denied.
+[mock] Now a lead revokes consent in the consent platform. The very next send to them is denied.
 
-## beat4
-[ketch] Now a lead revokes marketing consent in Ketch. The CRM never changes.
-[mock] Now a lead revokes marketing consent in the consent platform. The CRM never changes.
-The very next send to them is denied.
+## attack_off
+Back to ForcedLeak. With Leash off, a scripted, compromised agent follows the hidden instructions, and lead emails reach the attacker.
 
-## beat5
-Canary leads are fakes that no real work touches. If one shows up in an outgoing call, Leash blocks it and alerts security.
+## attack_on
+Leash on, same attack. Blocked. The destination wasn't in the user's request. It came from an untrusted web form.
 
-## beat6
-Every decision lands in a signed, hash-chained audit log. Verify. OK.
-[shadow] A shadow policy tests a new rule on live traffic before you turn it on.
-In replays of 68 CRM attacks, Leash stopped 66, with one false positive in 323 normal tasks. On AgentDojo, replayed attack success fell from 46 to 7 percent.
-This work builds on CaMeL, FIDES and Invariant.
+## canary
+Canary leads are fakes no real work touches. One shows up in an export, so Leash blocks it and alerts security.
+
+## audit
+Every decision lands in a signed, hash-chained log. Verified.
+[shadow] Candidate policies run in shadow, and get promoted only when the gates pass.
+
+## results
+Real runs. AgentDojo Slack with Gemini Flash-Lite: attacks landed 103 of 105 times with no defense, 24 with Leash. Utility fell from 20 of 21 tasks to 14.
+A real Claude agent: 36 opted-out emails without Leash, zero with. A ServiceNow-style leak: 3 of 3 runs, down to zero.
+
+## checks
+Every tool call gets four checks: provenance, intent, necessity, and consent, on advice from an IsolateGPT author.
 
 ## close
-Leash is open source. Pip install it, and wrap any MCP server with one line.
+Leash is open source. One line wraps any MCP server.
 Ketch is the source of truth for permissions. Leash is the open enforcement point at every agent tool call.

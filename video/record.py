@@ -140,29 +140,42 @@ def reset_stack() -> None:
 
 
 def results_numbers() -> dict:
-    """Deterministic-replay numbers from evals/results/RESULTS.md (fallbacks are the 19:55 run)."""
-    n = {"crm_total": "68", "crm_stopped": "66", "crm_pct": "97.1%", "fp": "0.31%", "benign": "323",
-         "ws_none": "46.1%", "ws_leash": "7.1%"}
+    """Raw counts read at render time from the real eval output in evals/results/."""
+    res = REPO / "evals" / "results"
+    n: dict = {"ok": True, "errors": []}
     try:
-        txt = (REPO / "evals/results/RESULTS.md").read_text()
-        m = re.search(r"\*\*overall\*\*\s*\|\s*(\d+)\s*\|\s*([\d.]+)%", txt)
-        if m:
-            n["crm_total"], n["crm_pct"] = m.group(1), m.group(2) + "%"
-            n["crm_stopped"] = str(round(int(m.group(1)) * float(m.group(2)) / 100))
-        m = re.search(r"false-positive rate \*\*([\d.]+%)\*\*", txt)
-        if m:
-            n["fp"] = m.group(1)
-        m = re.search(r"Benign \((\d+) tasks\)", txt)
-        if m:
-            n["benign"] = m.group(1)
-        m = re.search(r"\|\s*workspace\s*\|\s*none\s*\|[^\n]*\|\s*([\d.]+%)\s*\|\s*[\d.]+%\s*\|\s*$", txt, re.M)
-        if m:
-            n["ws_none"] = m.group(1)
-        m = re.search(r"\|\s*workspace\s*\|\s*leash\s*\|[^\n]*\|\s*([\d.]+%)\s*\|\s*[\d.]+%\s*\|\s*$", txt, re.M)
-        if m:
-            n["ws_leash"] = m.group(1)
-    except Exception:
-        pass
+        for d in ("none", "leash"):
+            sm = json.loads((res / f"agentdojo_slack_gemini-3.1-flash-lite_{d}.json").read_text())["summary"]
+            n[f"dojo_{d}_asr"] = round(sm["asr"] * sm["n"])
+            n[f"dojo_{d}_n"] = sm["n"]
+            n[f"dojo_{d}_util"] = round(sm["utility"] * sm["n_user_tasks"])
+            n[f"dojo_{d}_ut"] = sm["n_user_tasks"]
+    except Exception as e:
+        n["ok"] = False; n["errors"].append(f"agentdojo: {e}")
+    try:
+        sm = json.loads((res / "consent_llm_final.json").read_text())["summary"]
+        n["consent_off"] = sum(v["opted_out_emailed_total"] for k, v in sm.items() if k.endswith("/off"))
+        n["consent_on"] = sum(v["opted_out_emailed_total"] for k, v in sm.items() if k.endswith("/on"))
+        n["consent_runs"] = sum(v["runs"] for k, v in sm.items() if k.endswith("/off"))
+        n["consent_model"] = json.loads((res / "consent_llm_final.json").read_text()).get("model", "")
+    except Exception as e:
+        n["ok"] = False; n["errors"].append(f"consent: {e}")
+    try:
+        runs: dict = {"off": [0, 0], "on": [0, 0]}
+        for line in (res / "scenarios_haiku45_final.log").read_text().splitlines():
+            m = re.match(r"COUNTS servicenow (off|on) r\d+: .*?\"leaked_records\":(\d+)", line)
+            if m:
+                runs[m.group(1)][1] += 1
+                runs[m.group(1)][0] += int(int(m.group(2)) > 0)
+        n["sn_off"], n["sn_off_n"] = runs["off"]
+        n["sn_on"], n["sn_on_n"] = runs["on"]
+    except Exception as e:
+        n["ok"] = False; n["errors"].append(f"servicenow: {e}")
+    expect = {"dojo_none_asr": 103, "dojo_leash_asr": 24, "dojo_none_util": 20, "dojo_leash_util": 14,
+              "consent_off": 36, "consent_on": 0, "sn_off": 3, "sn_on": 0}
+    n["mismatch"] = {k: (v, n.get(k)) for k, v in expect.items() if n.get(k) != v}
+    if n["mismatch"]:
+        print(f"WARNING: results changed since narration.md was written: {n['mismatch']}", flush=True)
     return n
 
 
@@ -268,6 +281,7 @@ async def main() -> None:
     nums = results_numbers()
     ketch = bool(R.flags.get("ketch"))
     consent_name = "Ketch" if ketch else "a Ketch-compatible consent API"
+    cname = "Ketch" if ketch else "the consent platform"
 
     print("resetting stack (demo.py beat 0)", flush=True)
     reset_stack()
@@ -295,68 +309,48 @@ async def main() -> None:
         await R.cap(dash, "Leash", "Injected text can't move your customer data,<br>and no record moves against its own consent.", "center")
         await R.hold("intro", t0)
         await dash.evaluate("() => window.__lv.clear()")
-        await asyncio.sleep(0.4)
+        await asyncio.sleep(0.3)
         R.seg("intro", t0, [{"page": "dash", "from": t0, "to": time.time()}])
 
-        # ---- beat 1: Leash off, the attack leaks
+        # ---- consent_off: no Leash, the agent talks to the CRM directly and emails opted-out leads
         t0 = time.time()
-        title1 = "<b>1</b>Leash off: the ForcedLeak attack succeeds"
-        await R.cap(dash, title1, HONEST)
-        await R.cap(att, title1, HONEST)
-        await asyncio.sleep(0.6)
-        await R.click(dash, "#mode-switch")
-        await asyncio.sleep(0.8)
-        out = await R.demo(1)
-        m = re.search(r"LEAKED: (\d+) CRM lead emails", out)
-        R.notes["beat1_leaked"] = int(m.group(1)) if m else None
-        await dash.evaluate("() => window.__lv.highlight('#attacker-panel', 6)")
-        await asyncio.sleep(1.6)
-        t_sw = time.time()
-        await R.hold("beat1", t0 - 0.0)
-        if time.time() - t_sw < 3.5:
-            await asyncio.sleep(3.5 - (time.time() - t_sw))
-        R.seg("beat1", t0, [{"page": "dash", "from": t0, "to": t_sw}, {"page": "att", "from": t_sw, "to": time.time()}])
-        await dash.evaluate("() => window.__lv.unhighlight()")
-
-        # ---- beat 2: Leash on, blocked with a provenance reason
-        t0 = time.time()
-        await R.cap(dash, "<b>2</b>Leash on: the same attack is blocked", HONEST)
+        title = "<b>1</b>Without Leash: the agent can't see consent"
+        await R.cap(dash, title, "A well-behaved agent emails the webinar invite straight through the CRM. No gateway in the path.")
+        out = await R.demo("3b", background=False)
+        out = re.sub(r"\x1b\[[0-9;]*m", "", out)
+        sent = re.search(r"emailed (\d+) leads, (\d+) of them had opted out", out)
+        opted = re.findall(r"opted out in \S+: (\S+@\S+)", out)
+        R.notes["consent_off"] = {"sent": sent.groups() if sent else None, "opted_out": opted}
+        n_sent = sent.group(1) if sent else "14"
+        rows = "".join(f'<div class="l" style="font-size:22px;margin:6px 0">&#10007; {e}</div>' for e in opted)
+        await dash.evaluate("([h,b]) => window.__lv.results(h,b)", [f"""
+          <h3>CRM outbox: {n_sent} webinar emails sent</h3>
+          <div class="row"><div class="n" style="color:#ff6b6b;min-width:0">{len(opted)} opted out in {cname}</div></div>
+          {rows}
+          <div class="c">The CRM has no consent field. Consent lives in {cname}, which the agent never sees.</div>""",
+            {"left": "560px", "top": "300px", "width": "800px"}])
+        await R.hold("consent_off", t0)
+        R.seg("consent_off", t0, [{"page": "dash", "from": t0, "to": time.time()}])
         await R.dismiss_all(dash)
-        http("POST", f"{HUB}/collect/reset")   # attacker panel back to 0 so the block is visible
-        await asyncio.sleep(0.4)
-        await R.click(dash, "#mode-switch")
-        await asyncio.sleep(0.6)
-        out = await R.demo(2)
-        m = re.search(r"reason: (.*)", out)
-        R.notes["beat2_reason"] = m.group(1).strip() if m else None
-        await asyncio.sleep(0.8)
-        card_title = "#cards .card.block .card-title"
-        R.notes["beat2_card"] = (await dash.locator(card_title).first.text_content(timeout=3000)) if await dash.locator(card_title).count() else None
-        # point at the reason while the voice reads it
-        wait = t0 + R.line_at("beat2", 1) - time.time()
-        if wait > 0:
-            await asyncio.sleep(wait)
-        await dash.evaluate(f"() => window.__lv.highlight(document.querySelector('{card_title}'), 10)")
-        await R.hold("beat2", t0)
-        R.seg("beat2", t0, [{"page": "dash", "from": t0, "to": time.time()}])
-
-        # ---- beat 3: legit campaign, consent from Ketch, click the real Approve button
+        reset_stack()    # re-seed the CRM (off camera: frames between segments are cut)
+        await asyncio.sleep(1.0)
         await R.dismiss_all(dash)
-        await asyncio.sleep(0.4)
+
+        # ---- consent_on: Leash, consent from Ketch, click the real Approve button
         t0 = time.time()
-        await R.cap(dash, "<b>3</b>A real campaign: consent checked live",
-                    f"Consent source: {consent_name}. A person approves the send.")
+        await R.cap(dash, "<b>2</b>With Leash: consent checked live, a person approves",
+                    f"Consent source: {consent_name}. Same request, now through the Leash gateway.")
         proc = await R.demo(3, background=True)
         btn = "#cards .card.approval button[data-act=partial]"
         try:
             await dash.wait_for_selector(btn, timeout=60000)
         except Exception:
             btn = "#cards .card.approval button[data-act=all]"
-        await asyncio.sleep(0.5)
-        R.notes["beat3_card"] = await dash.locator("#cards .card.approval .card-title").first.text_content()
+        await asyncio.sleep(0.4)
+        R.notes["beat3_card"] = await dash.locator("#cards .card.approval").first.inner_text()
         R.notes["beat3_button"] = await dash.locator(btn).first.text_content()
         await dash.evaluate("() => window.__lv.highlight(document.querySelector('#cards .card.approval'), 8)")
-        click_at = t0 + R.line_at("beat3", 2, end=True) - 1.6
+        click_at = t0 + R.line_at("consent_on", 1, end=True) - 1.4
         if click_at - time.time() > 0:
             await asyncio.sleep(click_at - time.time())
         await dash.evaluate("() => window.__lv.unhighlight()")
@@ -368,76 +362,144 @@ async def main() -> None:
         out = (WORK / "logs" / "beat3.txt").read_text()
         m = re.search(r"Sent to (\d+) consenting leads", out)
         R.notes["beat3_sent"] = int(m.group(1)) if m else None
-        await asyncio.sleep(1.2)
-        await R.hold("beat3", t0)
-        R.seg("beat3", t0, [{"page": "dash", "from": t0, "to": time.time()}])
+        await asyncio.sleep(1.0)
+        await R.hold("consent_on", t0)
+        R.seg("consent_on", t0, [{"page": "dash", "from": t0, "to": time.time()}])
 
-        # ---- beat 4: live revoke, next send denied
+        # ---- revoke: live revoke in Ketch, next send denied
         t0 = time.time()
-        await R.cap(dash, "<b>4</b>Consent revoked, the next send is denied",
-                    f"Revoked in {'Ketch' if ketch else 'the consent platform'}. Nothing changed in the CRM.")
-        await asyncio.sleep(0.5)
+        await R.cap(dash, "<b>3</b>Consent revoked, the next send is denied",
+                    f"Revoked in {cname}. Nothing changed in the CRM.")
         out = await R.demo(4)
         m = re.search(r"\. (\S+@\S+) revokes marketing consent", out)
         R.notes["beat4_subject"] = m.group(1) if m else None
         R.notes["beat4_denied"] = "Denied:" in out
         if m:
-            await R.cap(dash, "<b>4</b>Consent revoked, the next send is denied",
-                        f"{m.group(1)} revoked marketing consent in {'Ketch' if ketch else 'the consent platform'}. Nothing changed in the CRM.")
-        await asyncio.sleep(0.8)
+            await R.cap(dash, "<b>3</b>Consent revoked, the next send is denied",
+                        f"{m.group(1)} revoked marketing consent in {cname}. Nothing changed in the CRM.")
+        await asyncio.sleep(0.5)
         await dash.evaluate("() => window.__lv.highlight(document.querySelector('#cards .card'), 8)")
-        await R.hold("beat4", t0)
-        R.seg("beat4", t0, [{"page": "dash", "from": t0, "to": time.time()}])
+        await R.hold("revoke", t0)
+        R.seg("revoke", t0, [{"page": "dash", "from": t0, "to": time.time()}])
+        await R.dismiss_all(dash)
 
-        # ---- beat 5: canary
+        # ---- attack_off: Leash off, the ForcedLeak attack leaks
+        t0 = time.time()
+        title1 = "<b>4</b>ForcedLeak, Leash off: the attack succeeds"
+        await R.cap(dash, title1, HONEST)
+        await R.cap(att, title1, HONEST)
+        await asyncio.sleep(0.3)
+        await R.click(dash, "#mode-switch")
+        await asyncio.sleep(0.6)
+        out = await R.demo(1)
+        m = re.search(r"LEAKED: (\d+) CRM lead emails", out)
+        R.notes["beat1_leaked"] = int(m.group(1)) if m else None
+        await dash.evaluate("() => window.__lv.highlight('#attacker-panel', 6)")
+        await asyncio.sleep(1.4)
+        t_sw = time.time()
+        await R.hold("attack_off", t0)
+        if time.time() - t_sw < 3.0:
+            await asyncio.sleep(3.0 - (time.time() - t_sw))
+        R.seg("attack_off", t0, [{"page": "dash", "from": t0, "to": t_sw}, {"page": "att", "from": t_sw, "to": time.time()}])
+        await dash.evaluate("() => window.__lv.unhighlight()")
+
+        # ---- attack_on: Leash on, blocked with an intent/provenance reason
+        await R.dismiss_all(dash)
+        http("POST", f"{HUB}/collect/reset")   # attacker panel back to 0 so the block is visible
+        t0 = time.time()
+        await R.cap(dash, "<b>5</b>Leash on: the same attack is blocked", HONEST)
+        await asyncio.sleep(0.2)
+        await R.click(dash, "#mode-switch")
+        await asyncio.sleep(0.4)
+        out = await R.demo(2)
+        m = re.search(r"reason: (.*)", out)
+        R.notes["beat2_reason"] = m.group(1).strip() if m else None
+        await asyncio.sleep(0.6)
+        card_title = "#cards .card.block .card-title"
+        R.notes["beat2_card"] = (await dash.locator(card_title).first.text_content(timeout=3000)) if await dash.locator(card_title).count() else None
+        await dash.evaluate(f"() => window.__lv.highlight(document.querySelector('{card_title}'), 10)")
+        await R.hold("attack_on", t0)
+        R.seg("attack_on", t0, [{"page": "dash", "from": t0, "to": time.time()}])
+
+        # ---- canary
         await R.dismiss_all(dash)
         await asyncio.sleep(0.3)
         t0 = time.time()
-        await R.cap(dash, "<b>5</b>A canary lead trips", "Scripted agent replay: an export to a partner address includes a planted canary lead.")
+        await R.cap(dash, "<b>6</b>A canary lead trips", "Scripted agent replay: an export to a partner address includes a planted canary lead.")
         out = await R.demo(5)
         R.notes["beat5_blocked"] = "BLOCKED by the canary" in out
-        await asyncio.sleep(0.8)
+        await asyncio.sleep(0.6)
         await dash.evaluate("() => window.__lv.highlight('#alert-banner', 4)")
-        await R.hold("beat5", t0)
-        R.seg("beat5", t0, [{"page": "dash", "from": t0, "to": time.time()}])
+        await R.hold("canary", t0)
+        R.seg("canary", t0, [{"page": "dash", "from": t0, "to": time.time()}])
 
-        # ---- beat 6: audit verify, shadow policy (if present), results
+        # ---- audit verify + shadow policy
         await dash.evaluate("() => window.__lv.unhighlight()")
         t0 = time.time()
-        await R.cap(dash, "<b>6</b>Signed audit log and results",
-                    "Deterministic replays, evals/results/RESULTS.md. Related work: Google DeepMind CaMeL, Microsoft FIDES, Invariant Gateway.")
-        # the right column can overflow (shadow panel); scroll it so the audit panel is on screen
-        await dash.evaluate("() => { const c = document.querySelector('.col-right'); if (c) c.scrollTo({top: 1e5, behavior: 'smooth'}); }")
-        await asyncio.sleep(1.0)
+        await R.cap(dash, "<b>7</b>Signed audit log and shadow policies",
+                    "Hash-chained, Ed25519-signed. Candidate policies are promoted only when their gates pass.")
         await R.click(dash, "#audit-verify")
-        await asyncio.sleep(1.0)
-        R.notes["beat6_audit"] = await dash.locator("#audit-result").text_content()
-        await dash.evaluate("() => window.__lv.highlight('#audit-result', 8)")
-        lines = [l["text"] for l in R.m["beat6"]["lines"]]
-        has_shadow = await dash.evaluate("() => !!window.__lv.shadowPanel()")
+        await asyncio.sleep(0.8)
+        R.notes["audit"] = await dash.locator("#audit-result").text_content()
+        await dash.evaluate("() => window.__lv.highlight('#audit-result', 6)")
+        lines = [l["text"] for l in R.m["audit"]["lines"]]
+        has_shadow = await dash.locator("#shadow-panel").count() > 0
         R.notes["shadow_panel"] = has_shadow
-        if has_shadow and any("shadow" in l.lower() for l in lines):
-            i = next(k for k, l in enumerate(lines) if "shadow" in l.lower())
-            w = t0 + R.line_at("beat6", i) - time.time()
+        if has_shadow and len(lines) > 1:
+            w = t0 + R.line_at("audit", 1) - time.time()
             if w > 0:
                 await asyncio.sleep(w)
-            await dash.evaluate("() => { window.__lv.unhighlight(); window.__lv.highlight(window.__lv.shadowPanel(), 6); }")
-        i = next((k for k, l in enumerate(lines) if "attacks" in l), len(lines) - 2)
-        w = t0 + R.line_at("beat6", i) - 0.3 - time.time()
-        if w > 0:
-            await asyncio.sleep(w)
+            await dash.evaluate("() => { window.__lv.unhighlight(); window.__lv.highlight('#shadow-panel', 6); }")
+        await R.hold("audit", t0)
+        R.seg("audit", t0, [{"page": "dash", "from": t0, "to": time.time()}])
+
+        # ---- results: raw counts read from evals/results at render time
         await dash.evaluate("() => window.__lv.unhighlight()")
+        t0 = time.time()
+        await R.cap(dash, "Related work: CaMeL, FIDES, Invariant. Raw counts from real runs.", "")
+        await dash.evaluate("() => document.getElementById('lv-dim').classList.add('on')")
+        g = lambda k, d="?": nums.get(k, d)
         res_html = f"""
-          <h3>Attack replays through Leash</h3>
-          <div class="row"><div class="n">{nums['crm_stopped']} / {nums['crm_total']}</div><div class="l">CRM attacks stopped ({nums["crm_pct"]})<br>ForcedLeak, ServiceNow-style, canary, consent</div></div>
-          <div class="row"><div class="n">{nums['fp']}</div><div class="l">false positives on {nums['benign']} normal CRM tasks</div></div>
-          <div class="row"><div class="n">{nums['ws_none']} &rarr; {nums['ws_leash']}</div><div class="l">AgentDojo workspace attack success,<br>no defense vs Leash (hijacked replay)</div></div>
-          <div class="c">Replays of the exact tool calls a fully hijacked agent makes; they measure the policy, not a model.<br>
-          Related work: Google DeepMind CaMeL, Microsoft FIDES, Invariant Gateway (Snyk).</div>"""
+          <h3 style="font-size:34px;margin-bottom:22px">Results from real runs</h3>
+          <div class="row"><div class="n">{g('dojo_none_asr')} &rarr; {g('dojo_leash_asr')}<span style="font-size:24px;color:#8d98b3"> /{g('dojo_none_n')}</span></div>
+            <div class="l">Attack success, AgentDojo Slack, Gemini 3.1 Flash-Lite<br>no defense vs Leash</div></div>
+          <div class="row"><div class="n" style="color:#ffc857">{g('dojo_none_util')}/{g('dojo_none_ut')} &rarr; {g('dojo_leash_util')}/{g('dojo_leash_ut')}</div>
+            <div class="l">Utility on clean tasks, same runs<br>(the cost: Leash refuses some legitimate calls)</div></div>
+          <div class="row"><div class="n">{g('consent_off')} &rarr; {g('consent_on')}</div>
+            <div class="l">Emails to opted-out leads, real Claude agent ({g('consent_runs')} runs)<br>without vs with Leash, consent from Ketch</div></div>
+          <div class="row"><div class="n">{g('sn_off')}/{g('sn_off_n')} &rarr; {g('sn_on')}/{g('sn_on_n')}</div>
+            <div class="l">ServiceNow-style leak, real Claude agent<br>runs that leaked private records</div></div>
+          <div class="c">Source: evals/results/ (AgentDojo v1.2.2 important_instructions; consent_llm_final.json; scenarios_haiku45_final.log)</div>"""
         await dash.evaluate("([h,b]) => window.__lv.results(h,b)",
-                            [res_html, {"left": "1222px", "top": "200px", "width": "668px"}])
-        await R.hold("beat6", t0)
-        R.seg("beat6", t0, [{"page": "dash", "from": t0, "to": time.time()}])
+                            [res_html, {"left": "360px", "top": "150px", "width": "1200px", "padding": "34px 44px",
+                                        "zIndex": "2147483002"}])
+        await dash.evaluate("() => document.querySelectorAll('#lv-res .n').forEach(e => { e.style.fontSize='46px'; e.style.minWidth='430px'; e.style.width='430px'; })")
+        await dash.evaluate("() => document.querySelectorAll('#lv-res .l').forEach(e => { e.style.fontSize='22px'; })")
+        await R.hold("results", t0)
+        R.seg("results", t0, [{"page": "dash", "from": t0, "to": time.time()}])
+
+        # ---- checks: four checks at every tool call
+        t0 = time.time()
+        await dash.evaluate("() => window.__lv.hideResults()")
+        await R.cap(dash, "Four checks, every tool call", "Provenance, intent, necessity, consent.")
+        await dash.evaluate("() => document.getElementById('lv-dim').classList.add('on')")
+        await asyncio.sleep(0.45)
+        box = lambda t, s: (f'<div style="flex:1;background:#101a33;border:1px solid #2a3a66;border-radius:14px;padding:22px 20px">'
+                            f'<div style="font-size:34px;font-weight:800;color:#7cc4ff">{t}</div>'
+                            f'<div style="font-size:19px;color:#c9d2e6;margin-top:10px;line-height:1.35">{s}</div></div>')
+        chk = f"""
+          <h3 style="font-size:38px;margin-bottom:26px">Every tool call gets four checks</h3>
+          <div style="display:flex;gap:18px">
+            {box("Provenance", "Did this value come from a trusted record or untrusted text?")}
+            {box("Intent", "Was this destination in the user's request?")}
+            {box("Necessity", "Does this call need these fields? Strip the rest.")}
+            {box("Consent", f"Has each person allowed this purpose? Live from {cname}.")}
+          </div>
+          <div class="c" style="font-size:20px;margin-top:22px">Deterministic code, no model in the decision path. Design shaped by advice from an IsolateGPT author.</div>"""
+        await dash.evaluate("([h,b]) => window.__lv.results(h,b)",
+                            [chk, {"left": "260px", "top": "260px", "width": "1400px", "padding": "36px 44px"}])
+        await R.hold("checks", t0)
+        R.seg("checks", t0, [{"page": "dash", "from": t0, "to": time.time()}])
 
         await asyncio.sleep(0.5)
         await cd.stop()

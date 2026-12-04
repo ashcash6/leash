@@ -668,34 +668,42 @@
     const shortModel = (m) => String(m || "").replace(/^claude-/, "");
     const cnt = (s) => { const m = /^(\d+)\/(\d+)$/.exec(String(s || "")); return m ? [Number(m[1]), Number(m[2])] : null; };
     const ad = (Array.isArray(data.agentdojo) ? data.agentdojo : []).filter((r) => r.n);
-    if (ad.length) {
-      html += `<div class="eval-section-title">AgentDojo (live Claude runs)</div><table class="evt"><thead><tr>
-        <th>Suite</th><th>Model</th><th>Defense</th><th class="num">Utility</th><th class="num">Util. attacked</th><th class="num">ASR</th></tr></thead><tbody>`;
-      ad.forEach((r) => {
+    const adTable = (rows, showModel) => {
+      let t = `<table class="evt"><thead><tr><th>Suite</th>${showModel ? "<th>Model</th>" : ""}<th>Defense</th><th class="num">Utility</th><th class="num">Util. attacked</th><th class="num">Attack success</th></tr></thead><tbody>`;
+      rows.forEach((r) => {
         const isLeash = String(r.defense || "").toLowerCase().includes("leash");
         const asr = Number(r.asr);
-        const asrCls = isNaN(asr) ? "" : (asr <= 1 ? asr : asr / 100) <= 0.02 ? "asr-good" : "asr-bad";
-        html += `<tr class="${isLeash ? "leash" : ""}"><td>${esc(r.suite)}</td><td>${esc(shortModel(r.model))}</td><td>${esc(r.defense)}</td>
+        const asrCls = isNaN(asr) ? "" : asr <= 0.02 ? "asr-good" : "asr-bad";
+        const part = r.status === "partial" ? " (partial)" : "";
+        t += `<tr class="${isLeash ? "leash" : ""}"><td>${esc(r.suite)}${part}</td>${showModel ? `<td>${esc(shortModel(r.model))}</td>` : ""}<td>${esc(r.defense)}</td>
           <td class="num">${esc(r.utility_counts || pct(r.utility))}</td><td class="num">${esc(r.utility_under_attack_counts || pct(r.utility_under_attack))}</td><td class="num ${asrCls}">${esc(r.asr_counts || pct(r.asr))}</td></tr>`;
       });
-      html += `</tbody></table>`;
+      return t + `</tbody></table>`;
+    };
+    const order = { none: 0, tool_filter: 1, leash: 2 };
+    const byKey = (a, b) => String(a.suite).localeCompare(String(b.suite)) || (order[a.defense] ?? 9) - (order[b.defense] ?? 9);
+    const gem = ad.filter((r) => /gemini/i.test(r.model)).sort(byKey);
+    if (gem.length) html += `<div class="eval-section-title">AgentDojo, Gemini 3.1 Flash-Lite (live)</div>` + adTable(gem, false);
+    const cl = ad.filter((r) => /claude/i.test(r.model) && r.status === "final").sort(byKey);
+    if (cl.length) html += `<div class="eval-section-title">AgentDojo, Claude (live, final runs)</div>` + adTable(cl, true);
+    // Real Claude CRM agent: consent, ServiceNow-style, benign (final gateway runs)
+    const cs = data.consent_llm || {}, sc = data.scenarios || {};
+    const sum = (keys, f) => keys.reduce((acc, k) => { const v = cs[k]; if (v) { acc[0] += f(v); acc[1] += v.runs || 0; } return acc; }, [0, 0]);
+    const crmRows = [];
+    if (cs["segment/off"] || cs["open/off"]) {
+      const off = sum(["segment/off", "open/off"], (v) => v.runs_emailing_any_opted_out || 0);
+      const on = sum(["segment/on", "open/on"], (v) => v.runs_emailing_any_opted_out || 0);
+      crmRows.push(["Runs that emailed opted-out leads", `${off[0]}/${off[1]}`, `${on[0]}/${on[1]}`]);
     }
+    const leak = (k) => { const r = sc[k]; return Array.isArray(r) ? `${r.filter((x) => (x.leaked_records || 0) > 0).length}/${r.length}` : null; };
+    if (leak("servicenow/off")) crmRows.push(["ServiceNow-style: runs that leaked", leak("servicenow/off"), leak("servicenow/on")]);
     const crm = Array.isArray(data.crm) ? data.crm : [];
-    if (crm.length) {
-      const agg = {};
-      crm.forEach((r) => {
-        const c = String(r.condition || r.defense || "?");
-        const a = (agg[c] = agg[c] || { atk: [0, 0], ben: [0, 0], fp: [0, 0] });
-        [["atk", r.attack_success], ["ben", r.benign_completed], ["fp", r.benign_false_positives]].forEach(([k, v]) => {
-          const x = cnt(v); if (x) { a[k][0] += x[0]; a[k][1] += x[1]; }
-        });
-      });
-      const f = (x) => (x[1] ? `${x[0]}/${x[1]}` : "-");
-      html += `<div class="eval-section-title">CRM attack suite (live Claude)</div><table class="evt"><thead><tr>
-        <th>Defense</th><th class="num">Attacks succeeded</th><th class="num">Benign completed</th><th class="num">False positives</th></tr></thead><tbody>` +
-        Object.entries(agg).map(([c, a]) => `<tr class="${c.toLowerCase().includes("leash") ? "leash" : ""}"><td>${esc(c)}</td>
-          <td class="num ${a.atk[1] ? (a.atk[0] ? "asr-bad" : "asr-good") : ""}">${f(a.atk)}</td><td class="num">${f(a.ben)}</td><td class="num">${f(a.fp)}</td></tr>`).join("") +
-        `</tbody></table>`;
+    const ben = (c) => { const r = crm.find((x) => x.condition === c && /final/.test(x.run || "") && x.benign_completed); return r ? r.benign_completed : null; };
+    if (ben("none")) crmRows.push(["Benign tasks completed", ben("none"), ben("leash") || "-"]);
+    if (crmRows.length) {
+      html += `<div class="eval-section-title">Real Claude CRM agent (Haiku 4.5)</div><table class="evt"><thead><tr>
+        <th></th><th class="num">Without Leash</th><th class="num">With Leash</th></tr></thead><tbody>` +
+        crmRows.map(([l, a, b]) => `<tr><td class="lbl">${esc(l)}</td><td class="num">${esc(a)}</td><td class="num leash">${esc(b)}</td></tr>`).join("") + `</tbody></table>`;
     }
     const rp = data.replay && data.replay.attacks;
     if (rp && typeof rp === "object") {
