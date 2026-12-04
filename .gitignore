@@ -6,3 +6,11 @@ demo/data/*.db
 *.egg-info/
 evals/agentdojo/runs/
 .env
+leash_audit.jsonl*
+leash_mcp.egg-info/
+.pytest_cache/
+demo/logs/
+evals/.venv-dojo/
+build/
+evals/crm/stack*/
+*.db

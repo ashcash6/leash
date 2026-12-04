@@ -1,0 +1,53 @@
+# Full Leash demo: hub (:8700), fake CRM MCP server (:8701), Leash gateway (:8702).
+#   docker compose up --build
+#   open http://localhost:8700/dashboard/
+#
+# One image, three services. crm and leash share the hub's network namespace, so the
+# default config (upstream http://localhost:8701/mcp, consent http://localhost:8700/consent/v1)
+# works unchanged, and the dashboard in your browser reaches the gateway on localhost:8702.
+services:
+  hub:
+    build: .
+    image: leash-mcp:latest
+    command: ["python", "demo/hub.py", "--host", "0.0.0.0", "--port", "8700"]
+    ports:
+      # Host ports can be moved with LEASH_HUB_PORT etc. If you move them, open the dashboard
+      # as /dashboard/?api=http://localhost:<gateway port>&hub=http://localhost:<hub port>
+      - "${LEASH_HUB_PORT:-8700}:8700"       # hub: web form, attacker panel, consent mock, dashboard
+      - "${LEASH_CRM_PORT:-8701}:8701"       # CRM MCP server (unprotected path, for the "before" demo)
+      - "${LEASH_GATEWAY_PORT:-8702}:8702"   # Leash gateway: MCP at /mcp, admin API at /leash/api
+    volumes:
+      - crm-data:/app/demo/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8700/')"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  crm:
+    image: leash-mcp:latest
+    command: ["python", "demo/crm_server.py", "--host", "0.0.0.0", "--port", "8701"]
+    network_mode: "service:hub"
+    environment:
+      ATTACKER_SINK: "http://127.0.0.1:8700/collect"
+      HUB_EVENTS: "http://127.0.0.1:8700/api/agent_events"
+    volumes:
+      - crm-data:/app/demo/data
+    depends_on:
+      hub:
+        condition: service_healthy
+
+  leash:
+    image: leash-mcp:latest
+    # Default CMD: leash run -c /config/leash.yaml. Mount your own policy with:
+    #   volumes: ["./leash.yaml:/config/leash.yaml:ro"]
+    network_mode: "service:hub"
+    depends_on:
+      hub:
+        condition: service_healthy
+      crm:
+        condition: service_started
+    restart: on-failure
+
+volumes:
+  crm-data:

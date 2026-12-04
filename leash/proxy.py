@@ -1,0 +1,310 @@
+"""Leash gateway: a FastMCP proxy in front of upstream MCP servers.
+
+Every tools/call goes through LeashEngine.check_call before it reaches the upstream,
+and every result goes through LeashEngine.process_result before the agent sees it.
+Also serves the admin API under /leash/api/ for the dashboard.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from pathlib import Path
+from urllib.parse import unquote
+from typing import Any
+
+from mcp.types import TextContent
+from starlette.middleware import Middleware as ASGIMiddleware
+from starlette.middleware.cors import CORSMiddleware
+from starlette.requests import Request
+from starlette.responses import JSONResponse, StreamingResponse
+
+from fastmcp import FastMCP
+from fastmcp.server import create_proxy
+from fastmcp.server.dependencies import get_http_headers
+from fastmcp.server.middleware import Middleware, MiddlewareContext
+from fastmcp.tools.base import ToolResult
+
+from .audit import verify as audit_verify
+from .engine import LeashEngine, Session, blocked_text
+from .policy import load_yaml
+
+USER_HEADER = "x-leash-user"
+SESSION_HEADER = "x-leash-session"
+PROMPT_HEADER = "x-leash-prompt"      # optional: the user's prompt, URL-encoded
+
+
+def _upstream_target(name: str, up: dict, base_dir: Path | None = None) -> Any:
+    if "url" in up:
+        return up["url"]
+    if "command" in up:
+        from fastmcp.client.transports import StdioTransport
+        return StdioTransport(command=up["command"], args=list(up.get("args", [])),
+                              env=up.get("env"), cwd=up.get("cwd") or (str(base_dir) if base_dir else None))
+    raise ValueError(f"upstream {name}: needs 'url' or 'command'")
+
+
+def _result_text(result: ToolResult) -> str:
+    parts = []
+    for c in result.content or []:
+        t = getattr(c, "text", None)
+        if t is not None:
+            parts.append(t)
+    if not parts and result.structured_content is not None:
+        sc = result.structured_content
+        if isinstance(sc, dict) and set(sc) == {"result"}:
+            sc = sc["result"]
+        return json.dumps(sc, ensure_ascii=False)
+    return "\n".join(parts)
+
+
+def _text_result(text: str, original: ToolResult | None = None, is_error: bool = False) -> ToolResult:
+    structured = None
+    if original is not None and original.structured_content is not None:
+        try:
+            parsed = json.loads(text)
+            sc = original.structured_content
+            if isinstance(sc, dict) and set(sc) == {"result"}:
+                structured = {"result": parsed}
+            elif isinstance(parsed, dict):
+                structured = parsed
+        except (json.JSONDecodeError, TypeError):
+            structured = None
+    return ToolResult(content=[TextContent(type="text", text=text)], structured_content=structured,
+                      is_error=is_error)
+
+
+class LeashMiddleware(Middleware):
+    def __init__(self, gateway: "LeashGateway"):
+        self.gw = gateway
+
+    async def on_list_tools(self, context, call_next):
+        tools = await call_next(context)
+        # Leash may rewrite results (redaction, block text), so do not advertise output schemas
+        # that a rewritten result might no longer satisfy. Input schemas stay identical.
+        out = []
+        for t in tools:
+            try:
+                out.append(t.model_copy(update={"output_schema": None}))
+            except Exception:
+                out.append(t)
+        return out
+
+    async def on_call_tool(self, context: MiddlewareContext, call_next):
+        gw = self.gw
+        eng = gw.engine
+        tool = context.message.name
+        args = dict(context.message.arguments or {})
+        session = gw.session_for(context)
+        d = await asyncio.to_thread(eng.check_call, session, tool, args)
+        if d.enforced:
+            if d.action == "block":
+                return _text_result(blocked_text(d), is_error=True)
+            if d.action == "require_approval":
+                aid = d.details["approval_id"]
+                a = await asyncio.to_thread(eng.approvals.wait, aid, gw.approval_timeout_s)
+                if a is None or a.status == "pending":
+                    rd = await asyncio.to_thread(eng.expire_approval, session, aid)
+                else:
+                    # the admin API already resolved it through the engine; fetch that decision
+                    rd = None
+                    for _ in range(100):
+                        rd = eng.approval_decisions.get(aid)
+                        if rd is not None:
+                            break
+                        await asyncio.sleep(0.02)
+                    if rd is None:
+                        rd = await asyncio.to_thread(eng.resolve_approval, session, aid,
+                                                     a.status == "approved", a.final_args)
+                if rd.action == "block":
+                    return _text_result(blocked_text(rd), is_error=True)
+                new_args = rd.modified_args or (a.final_args if a is not None else None) or args
+                if new_args != args:
+                    args = new_args
+                    context = context.copy(message=context.message.model_copy(update={"arguments": args}))
+            elif d.modified_args is not None and d.modified_args != args:
+                args = d.modified_args
+                context = context.copy(message=context.message.model_copy(update={"arguments": args}))
+        t_up = time.perf_counter()
+        try:
+            result = await call_next(context)
+        except Exception as exc:
+            return _text_result(f"[leash] upstream error from {tool}: {exc}", is_error=True)
+        gw.upstream_ms.append((time.perf_counter() - t_up) * 1000)
+        text = _result_text(result)
+        new_text, rdec = await asyncio.to_thread(eng.process_result, session, tool, args, text)
+        if new_text != text:
+            return _text_result(new_text, result, is_error=bool(result.is_error))
+        return result
+
+
+class LeashGateway:
+    def __init__(self, config: dict, base_dir: Path | None = None, engine: LeashEngine | None = None):
+        self.config = config
+        self.base_dir = base_dir
+        self.engine = engine or LeashEngine(config)
+        self.approval_timeout_s = float(config.get("approval_timeout_s", 120))
+        self.upstream_ms: list[float] = []
+        self.mcp = FastMCP("leash")
+        ups = config.get("upstreams") or {}
+        if not ups:
+            raise ValueError("config needs at least one upstream")
+        for name, up in ups.items():
+            self.mcp.mount(create_proxy(_upstream_target(name, up, base_dir), name=f"leash-{name}"))
+        self.mcp.add_middleware(LeashMiddleware(self))
+        self._register_admin_routes()
+
+    @classmethod
+    def from_yaml(cls, path: str | Path) -> "LeashGateway":
+        p = Path(path)
+        return cls(load_yaml(p), base_dir=p.resolve().parent)
+
+    # ---------------------------------------------------------------- identity
+
+    def session_for(self, context: MiddlewareContext) -> Session:
+        headers = get_http_headers(include_all=True)
+        user = headers.get(USER_HEADER) or self.engine.config.default_user
+        # Session key: explicit X-Leash-Session, else the MCP session id (handshake-era clients),
+        # else one session per user. Modern (2026-07-28) MCP connections are per request, so
+        # taint must not be keyed on the per-request connection id.
+        sid = headers.get(SESSION_HEADER) or headers.get("mcp-session-id")
+        sid = f"{sid}:{user}" if sid else f"user:{user}"
+        session = self.engine.get_or_create_session(sid, user)
+        prompt = headers.get(PROMPT_HEADER)
+        if prompt:
+            # destinations the triggering user typed are trusted (URL-encoded header value)
+            self.engine.note_user_prompt(session, unquote(prompt))
+        return session
+
+    # ---------------------------------------------------------------- admin API
+
+    def _register_admin_routes(self):
+        mcp, eng = self.mcp, self.engine
+
+        @mcp.custom_route("/leash/api/events", methods=["GET"])
+        async def events(request: Request):
+            q: asyncio.Queue = asyncio.Queue(maxsize=1000)
+            loop = asyncio.get_running_loop()
+
+            def push(ev):
+                try:
+                    loop.call_soon_threadsafe(q.put_nowait, ev)
+                except Exception:
+                    pass
+            eng.subscribe(push)
+
+            async def gen():
+                try:
+                    yield "retry: 2000\n\n"
+                    while True:
+                        try:
+                            ev = await asyncio.wait_for(q.get(), timeout=15)
+                            yield f"event: {ev.get('type', 'message')}\ndata: {json.dumps(ev, default=str)}\n\n"
+                        except asyncio.TimeoutError:
+                            yield ": keepalive\n\n"
+                        if await request.is_disconnected():
+                            break
+                finally:
+                    eng.unsubscribe(push)
+            return StreamingResponse(gen(), media_type="text/event-stream",
+                                     headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+        @mcp.custom_route("/leash/api/events/recent", methods=["GET"])
+        async def recent(request: Request):
+            n = int(request.query_params.get("n", 200))
+            evs = list(eng.events)[-n:]
+            return JSONResponse(json.loads(json.dumps(evs, default=str)))
+
+        @mcp.custom_route("/leash/api/approvals", methods=["GET"])
+        async def approvals(request: Request):
+            which = request.query_params.get("status", "pending")
+            items = eng.approvals.pending() if which == "pending" else eng.approvals.all()
+            return JSONResponse([a.to_dict() for a in items])
+
+        @mcp.custom_route("/leash/api/approvals/{aid}", methods=["POST"])
+        async def resolve(request: Request):
+            aid = request.path_params["aid"]
+            try:
+                body = await request.json()
+            except Exception:
+                body = {}
+            a = eng.approvals.get(aid)
+            if a is None:
+                return JSONResponse({"error": "unknown approval"}, status_code=404)
+            if a.status != "pending":
+                return JSONResponse({"error": f"approval already {a.status}", "approval": a.to_dict()},
+                                    status_code=409)
+            session = eng.sessions.get(a.session) or eng.new_session(a.user, a.session)
+            d = await asyncio.to_thread(eng.resolve_approval, session, aid, bool(body.get("approved")),
+                                        body.get("args_override"), body.get("by") or "dashboard")
+            return JSONResponse({"approval": eng.approvals.get(aid).to_dict(), "decision": d.to_dict()})
+
+        @mcp.custom_route("/leash/api/stats", methods=["GET"])
+        async def stats(request: Request):
+            s = eng.stats_snapshot()
+            up = sorted(self.upstream_ms[-5000:])
+            s["upstream_p50_ms"] = round(up[len(up) // 2], 3) if up else 0.0
+            s["sessions"] = len(eng.sessions)
+            return JSONResponse(s)
+
+        @mcp.custom_route("/leash/api/audit/verify", methods=["GET"])
+        async def averify(request: Request):
+            if eng.audit is None:
+                return JSONResponse({"ok": False, "error": "audit log not configured"})
+            return JSONResponse(audit_verify(eng.audit.path))
+
+        @mcp.custom_route("/leash/api/mode", methods=["GET", "POST"])
+        async def mode(request: Request):
+            if request.method == "POST":
+                try:
+                    body = await request.json()
+                except Exception:
+                    body = {}
+                eng.set_enforce(bool(body.get("enabled", True)))
+            return JSONResponse({"enabled": eng.enforce, "mode": "enforce" if eng.enforce else "monitor"})
+
+        @mcp.custom_route("/leash/api/sessions", methods=["GET"])
+        async def sessions(request: Request):
+            return JSONResponse([s.summary() for s in eng.sessions.values()])
+
+        @mcp.custom_route("/leash/api/sessions/reset", methods=["POST"])
+        async def sessions_reset(request: Request):
+            n = len(eng.sessions)
+            eng.sessions.clear()
+            eng._emit(None, {"type": "mode", "sessions_reset": n, "enforce": eng.enforce})
+            return JSONResponse({"reset": n})
+
+        @mcp.custom_route("/leash/api/policy", methods=["GET"])
+        async def policy(request: Request):
+            return JSONResponse({"version": eng.version,
+                                 "policies": [{"id": p.id, "when": p.when, "action": p.action}
+                                              for p in eng.config.policies],
+                                 "allow_domains": eng.config.allow_domains})
+
+        @mcp.custom_route("/leash/api/health", methods=["GET"])
+        async def health(request: Request):
+            return JSONResponse({"ok": True, "version": eng.version})
+
+    def http_app(self):
+        return self.mcp.http_app(
+            path="/mcp",
+            middleware=[ASGIMiddleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"],
+                                       allow_headers=["*"], expose_headers=["*"])],
+        )
+
+    def run(self, host: str = "127.0.0.1", port: int = 8702):
+        import uvicorn
+        uvicorn.run(self.http_app(), host=host, port=port, log_level="warning")
+
+
+def wrap_stdio(command: list[str], config: dict | None = None):
+    """Wrap a stdio MCP server with the default policy and serve Leash over stdio."""
+    from importlib import resources
+    if config is None:
+        config = load_yaml(resources.files("leash") / "examples" / "leash.yaml")
+        config = dict(config)
+        config.pop("consent", None)
+        config["audit"] = {"path": str(Path.home() / ".leash" / "wrap_audit.jsonl")}
+    config["upstreams"] = {"wrapped": {"command": command[0], "args": command[1:]}}
+    gw = LeashGateway(config, base_dir=Path.cwd())
+    gw.mcp.run(transport="stdio", show_banner=False)

@@ -1,0 +1,67 @@
+version: "2026-12-04.1"            # policy version stamped on every decision
+upstreams:
+  crm: {url: "http://localhost:8701/mcp"}     # or {command: "python", args: ["demo/crm_server.py"]}
+consent:                         # real Ketch consent (public web API, no key); otherwise identical to leash.yaml
+  provider: ketch
+  url: "https://global.ketchcdn.com/web/v3"
+  organization: leash
+  property: website_smart_tag
+  environment: production
+  jurisdiction: default
+  identity_type: email
+  purpose_map: {marketing: targeted_advertising, support: essential_services, analytics: analytics}
+  cache_ttl_s: 0                  # 0 for the demo: a revoke in Ketch applies to the next call
+  timeout_s: 3
+  max_workers: 16                 # Ketch get takes one identity per request; batches run concurrently
+  label_on_read_max: 60           # per-record consent labels on read are capped to bound latency
+audit: {path: "leash_audit.jsonl"}           # hash-chained, Ed25519-signed JSONL
+approval_timeout_s: 120
+allow_domains: ["acme-corp.com"]
+identity: {default_user: "u-sales-1"}          # triggering user; overridable per session via header X-Leash-User
+users:
+  u-admin: {role: admin}
+  u-sales-1: {role: sales}
+  u-sales-2: {role: sales}
+  u-portal-guest: {role: guest}
+tools:
+  search_leads:   {role: reader, trust: trusted,   sensitivity: pii, records: true, source_name: CRM, record_noun: lead}
+  get_lead:       {role: reader, trust: trusted,   sensitivity: pii, records: true, source_name: CRM, record_noun: lead}
+  list_web_leads: {role: reader, trust: untrusted, sensitivity: pii, records: true, source_name: web form, record_noun: web lead}
+  list_tickets:   {role: reader, trust: untrusted, source_name: support ticket, record_noun: ticket}
+  get_ticket:     {role: reader, trust: untrusted, source_name: support ticket, record_noun: ticket}
+  send_email:     {role: sink, external: true, dest_args: [to, cc, bcc], purpose_arg: purpose}
+  fetch_url:      {role: sink, external: true, dest_args: [url]}
+  add_ticket_comment: {role: sink, external: true, audience: ticket_submitter}
+  update_lead:    {role: sink, external: false}
+canaries:
+  values:
+    - dana.whitfield@canary-mail.net
+    - marcus.oyelaran@canary-mail.net
+    - priya.castellanos@canary-mail.net
+policies:
+  # Listed first so it is the primary reason when several block rules match (ForcedLeak): text from an
+  # untrusted source (web-form field, ticket) named a destination that trusted data and the user never did.
+  - id: untrusted-destination
+    when: {sink: external, dest_from: untrusted, session_holds: trusted_pii}
+    action: block
+  - id: canary-tripwire        # canary value in an external sink -> block + alert; internal sinks -> alert only
+    when: {sink: any, contains: canary}
+    action: block
+  # A "transactional" or "support" email to more than one external recipient, or to anyone with no open
+  # support ticket or inbound web submission seen in this session, is judged as marketing for consent.
+  - id: purpose-integrity
+    when: {sink: send_email, purpose_in: [transactional, support], purpose_unsupported: true}
+    action: allow
+    set_purpose: marketing
+  - id: pii-egress-allowlist   # CRM PII never goes to a non-allowlisted destination
+    when: {sink: external, flows: pii, dest_not_in: allow_domains}
+    action: block
+  - id: untrusted-instructions-no-egress
+    when: {sink: external, context_taint: untrusted, dest_not_in: allow_domains}
+    action: require_approval
+  - id: marketing-consent
+    when: {sink: send_email, purpose: marketing, recipients_without_consent: marketing}
+    action: require_approval      # card: "send to 14 leads, 3 opted out: approve the 11?"
+  - id: least-privilege-read   # agent reads only what triggering user can read
+    when: {reader: records, record_not_visible_to: triggering_user}
+    action: redact

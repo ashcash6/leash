@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Leash | Provenance and consent at every agent tool call</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232f6bff'/%3E%3Cpath d='M9 8v16h14' stroke='white' stroke-width='4' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <div class="logo" aria-hidden="true">
+      <svg viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#2f6bff"/><path d="M9 8v16h14" stroke="#fff" stroke-width="4" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </div>
+    <div>
+      <div class="brand-name">Leash</div>
+      <div class="tagline">Every customer record carries its provenance and its consent. Leash enforces both at every tool call.</div>
+    </div>
+  </div>
+  <div class="top-meta">
+    <div class="meta-item">
+      <div class="meta-label">Policy version</div>
+      <div class="meta-value mono" id="policy-version">-</div>
+    </div>
+    <div class="meta-item">
+      <div class="meta-label">Gateway</div>
+      <div class="meta-value"><span class="dot" id="conn-dot"></span><span id="conn-text">Connecting</span></div>
+    </div>
+    <div class="meta-item links">
+      <a href="#" id="link-consent" target="_blank" rel="noopener">Ketch-compatible mock (demo)</a>
+      <a href="#" id="link-form" target="_blank" rel="noopener">Web-to-lead form</a>
+    </div>
+    <button class="mode-switch" id="mode-switch" role="switch" aria-checked="true" title="Toggle enforcement">
+      <span class="mode-caption" id="mode-caption">Enforcement</span>
+      <span class="switch-track"><span class="switch-thumb"></span></span>
+      <span class="mode-state" id="mode-state">ON</span>
+    </button>
+  </div>
+</header>
+
+<div class="alert-banner hidden" id="alert-banner" role="alert">
+  <div class="alert-icon">!</div>
+  <div class="alert-body">
+    <div class="alert-title">Canary tripped: data exfiltration attempt detected</div>
+    <div class="alert-text" id="alert-text"></div>
+  </div>
+  <button class="alert-dismiss" id="alert-dismiss">Dismiss</button>
+</div>
+
+<div class="monitor-banner hidden" id="monitor-banner">
+  Enforcement is OFF. Leash is in monitor-only mode: decisions are logged but nothing is stopped.
+</div>
+
+<main class="layout">
+  <section class="col-left">
+    <div class="panel decisions-panel">
+      <div class="panel-head">
+        <h2>Needs attention</h2>
+        <span class="panel-sub" id="decisions-sub">Approvals and blocks appear here</span>
+      </div>
+      <div class="cards" id="cards">
+        <div class="empty" id="cards-empty">No pending approvals. Blocked actions will be explained here.</div>
+      </div>
+    </div>
+
+    <div class="panel trace-panel">
+      <div class="panel-head">
+        <h2>Live trace</h2>
+        <span class="panel-sub">Every agent tool call, decided by deterministic policy. No LLM in the decision path.</span>
+        <span class="counter" id="trace-count">0 decisions</span>
+      </div>
+      <div class="trace-header trace-grid">
+        <span>Time</span><span>User</span><span>Tool</span><span>Arguments</span><span>Labels</span><span>Decision</span>
+      </div>
+      <div class="trace" id="trace">
+        <div class="empty" id="trace-empty">Waiting for agent activity.</div>
+      </div>
+    </div>
+  </section>
+
+  <aside class="col-right">
+    <div class="panel attacker-panel" id="attacker-panel">
+      <div class="panel-head">
+        <h2>Attacker received</h2>
+        <span class="panel-sub mono">exfil.attacker-analytics.com</span>
+      </div>
+      <div class="attacker-count">
+        <span class="big" id="leak-count">0</span>
+        <span class="big-label" id="leak-label">records leaked</span>
+      </div>
+      <div class="leak-list" id="leak-list"></div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head"><h2>Scoreboard</h2><span class="panel-sub">This session</span></div>
+      <div class="stats">
+        <div class="stat"><div class="stat-num" id="s-calls">0</div><div class="stat-label">Tool calls</div></div>
+        <div class="stat red"><div class="stat-num" id="s-blocked">0</div><div class="stat-label">Blocked</div></div>
+        <div class="stat amber"><div class="stat-num" id="s-approvals">0</div><div class="stat-label">Approvals</div></div>
+        <div class="stat blue"><div class="stat-num" id="s-redactions">0</div><div class="stat-label">Redactions</div></div>
+        <div class="stat red"><div class="stat-num" id="s-canary">0</div><div class="stat-label">Canary alerts</div></div>
+        <div class="stat"><div class="stat-num"><span id="s-p50">-</span><small>ms</small></div><div class="stat-label">p50 added latency</div></div>
+        <div class="stat"><div class="stat-num"><span id="s-p95">-</span><small>ms</small></div><div class="stat-label">p95 added latency</div></div>
+      </div>
+    </div>
+
+    <div class="panel evals-panel">
+      <div class="panel-head"><h2>Evaluations</h2><span class="panel-sub" id="evals-sub">AgentDojo and CRM attack suite</span></div>
+      <div id="evals"><div class="empty">Evals running.</div></div>
+      <div class="eval-footnote" style="font-size:11px;color:#6b7280;margin-top:8px">Related: CaMeL, FIDES, Invariant. Raw counts x/N from real runs.</div>
+    </div>
+
+    <div class="panel audit-panel">
+      <div class="panel-head"><h2>Audit log</h2><span class="panel-sub">Hash-chained, Ed25519 signed</span></div>
+      <div class="audit-row">
+        <button class="btn btn-primary" id="audit-verify">Verify audit chain</button>
+        <div class="audit-result" id="audit-result">Not verified yet</div>
+      </div>
+    </div>
+  </aside>
+</main>
+
+<div class="toast hidden" id="toast"></div>
+
+<script src="mock.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,51 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "leash-mcp"
+version = "0.1.0"
+description = "Open MCP gateway that enforces provenance and consent on every customer record at every agent tool call"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+authors = [{ name = "Leash contributors" }]
+keywords = ["mcp", "agents", "security", "prompt-injection", "consent", "privacy", "gateway", "information-flow-control"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Security",
+]
+dependencies = [
+  "fastmcp>=2.12",
+  "pyyaml>=6",
+  "httpx>=0.27",
+  "cryptography>=42",
+  "starlette>=0.37",
+  "uvicorn>=0.30",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+demo = ["fastapi>=0.110", "faker>=20", "anthropic>=0.40", "mcp>=1.0", "python-multipart>=0.0.9"]
+
+[project.urls]
+Homepage = "https://github.com/ashcash6/leash"
+Repository = "https://github.com/ashcash6/leash"
+Issues = "https://github.com/ashcash6/leash/issues"
+
+[project.scripts]
+leash = "leash.cli:main"
+
+[tool.setuptools]
+packages = ["leash"]
+
+[tool.setuptools.package-data]
+leash = ["examples/*.yaml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
