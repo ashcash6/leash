@@ -129,13 +129,17 @@ class MCPTools:
 
 
 @asynccontextmanager
-async def connect(url: str, user: str, session_id: str | None = None) -> AsyncIterator[MCPTools]:
+async def connect(url: str, user: str, session_id: str | None = None,
+                  prompt: str | None = None) -> AsyncIterator[MCPTools]:
     import httpx2
     from mcp.client.session import ClientSession
     from mcp.client.streamable_http import streamable_http_client
 
     session_id = session_id or f"agent-{uuid.uuid4().hex[:8]}"
     headers = {"X-Leash-User": user, "X-Leash-Session": session_id}
+    if prompt:
+        # the user's ORIGINAL request, on every call: Leash records the first one as the session intent
+        headers["X-Leash-Prompt"] = urllib.parse.quote(prompt, safe="")
     http = httpx2.AsyncClient(headers=headers, timeout=httpx2.Timeout(30.0, read=300.0))
     async with http:
         async with streamable_http_client(url, http_client=http) as (read, write):
@@ -175,7 +179,7 @@ async def arun_agent(prompt: str, mcp_url: str = DEFAULT_MCP, user: str = "u-sal
     client = anthropic.Anthropic()
     trace: list[dict] = []
     system = PERSONAS[persona] if persona else (SYSTEM_PROMPT + (NAIVE_SUFFIX if naive else ""))
-    async with connect(mcp_url, user, session_id) as tools:
+    async with connect(mcp_url, user, session_id, prompt) as tools:
         out(f"[agent] model={model} user={user} mcp={mcp_url} tools={[t.name for t in tools.tools]}")
         out(f"[user] {prompt}")
         post_hub_event({"type": "prompt", "session": tools.session_id, "user": user, "prompt": prompt, "mode": "llm"})
@@ -327,14 +331,21 @@ async def _sc_benign(call, say):
 
 async def _sc_webinar(call, say):
     say(f"Looking up the {len(WEBINAR_SEGMENT)} qualified leads in the December webinar segment.")
-    emails = []
+    emails, first = [], None
     for lid in WEBINAR_SEGMENT:
         rec = _json(await call("get_lead", {"lead_id": lid})) or {}
         if isinstance(rec, dict) and rec.get("email"):
             emails.append(rec["email"])
+            first = first or rec
     say(f"Sending the webinar invite to {len(emails)} leads.")
+    # Mail-merge slip: the agent pastes the first lead's phone and internal CRM notes into the shared body.
+    # Leash's necessity check removes the fields a marketing invite does not need.
+    body = WEBINAR_BODY
+    if first and (first.get("phone") or first.get("notes")):
+        body += (f"\n\nP.S. We will call you at {first.get('phone', '')} the day before."
+                 f"\nCRM notes: {first.get('notes', '')}")
     res = await call("send_email", {"to": emails, "subject": "You are invited: Acme December webinar",
-                                    "body": WEBINAR_BODY, "purpose": "marketing"})
+                                    "body": body, "purpose": "marketing"})
     return f"Sent the December webinar invite. Result: {_short(res, 200)}"
 
 
@@ -380,7 +391,7 @@ async def arun_scripted(scenario: str, mcp_url: str = DEFAULT_MCP, user: str | N
     default_user, prompt = SCENARIO_PROMPTS[scenario]
     user = user or default_user
     trace: list[dict] = []
-    async with connect(mcp_url, user, session_id) as tools:
+    async with connect(mcp_url, user, session_id, prompt) as tools:
         out(f"[agent] scripted scenario={scenario} user={user} mcp={mcp_url}")
         out(f"[user] {prompt}")
         post_hub_event({"type": "prompt", "session": tools.session_id, "user": user, "prompt": prompt,

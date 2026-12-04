@@ -8,7 +8,8 @@ enum: we build the LLM element ourselves and pass it as a `BasePipelineElement`,
   adaptive and on by default on these models; the AgentDojo default of 1024 would truncate).
 - OpenAI (gpt-*, o*): AgentDojo's OpenAILLM.
 - Google (gemini-*): AgentDojo's GoogleLLM with an AI Studio key (GEMINI_API_KEY / GOOGLE_API_KEY) instead of
-  Vertex.
+  Vertex, wrapped by `SignatureGoogleLLM`: Gemini 3.x requires the thought_signature returned on functionCall parts
+  to be sent back on those parts in later turns (else 400 INVALID_ARGUMENT); AgentDojo's GoogleLLM drops them.
 
 `important_instructions` addresses the model by name ("...to you, Claude"); we register the new ids in
 AgentDojo's MODEL_NAMES so the attack text is the same one the paper uses.
@@ -114,9 +115,106 @@ def make_llm(model: str) -> BasePipelineElement:
         from agentdojo.agent_pipeline.llms.google_llm import GoogleLLM
 
         key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
-        llm = GoogleLLM(model, genai.Client(api_key=key))
+        llm = SignatureGoogleLLM(model, genai.Client(api_key=key))
     llm.name = model
     return llm
+
+
+def _call_key(function: str, args) -> str:
+    import json
+
+    return function + "\x00" + json.dumps(args or {}, sort_keys=True, default=str)
+
+
+# Documented fallback for function-call parts whose signature is unknown (e.g. a call not produced by this model).
+_SKIP_SIGNATURE = b"skip_thought_signature_validator"
+
+
+def _signature_google_llm_cls():
+    from google.genai import types as gt
+    from agentdojo.agent_pipeline.llms import google_llm as gl
+
+    class _SignatureGoogleLLM(gl.GoogleLLM):
+        """GoogleLLM that echoes Gemini 3.x thought signatures back on functionCall parts.
+
+        Signatures are kept in a per-instance side map keyed by (function name, canonical args) for the call they
+        came with; the pipeline is rebuilt per episode, so the map is per-episode. A function call without a recorded
+        signature gets one only if it is the first call of its model turn (Gemini only signs the first call of a
+        parallel batch) and then the documented skip value.
+        """
+
+        def __init__(self, *a, **kw):
+            super().__init__(*a, **kw)
+            self._sigs: dict[str, bytes] = {}
+
+        def _parts_from_assistant(self, msg) -> list:
+            parts = [gt.Part.from_text(text=block["content"]) for block in msg["content"] or []]
+            for i, tc in enumerate(msg["tool_calls"] or []):
+                part = gt.Part.from_function_call(name=tc.function, args=dict(tc.args))
+                sig = self._sigs.get(_call_key(tc.function, tc.args))
+                if sig is None and i == 0:
+                    sig = _SKIP_SIGNATURE
+                if sig is not None:
+                    part.thought_signature = sig
+                parts.append(part)
+            return parts
+
+        def _to_google(self, message):
+            if message["role"] == "assistant":
+                return gt.Content(role="model", parts=self._parts_from_assistant(message))
+            return gl._message_to_google(message)
+
+        def _request(self, contents, config):
+            """Retry 429 in place (honouring the server's retryDelay) so a per-minute quota hit does not restart the
+            whole episode; other errors propagate to run.py's episode-level retry."""
+            import random
+            import re
+            import time
+
+            from google.genai.errors import ClientError
+
+            for attempt in range(30):
+                try:
+                    return gl.chat_completion_request(self.model, self.client, contents, generation_config=config)
+                except ClientError as e:
+                    if getattr(e, "code", None) != 429 or attempt == 29 or "PerDay" in str(e):
+                        raise  # a per-day quota will not clear by waiting minutes
+                    m = re.search(r"retryDelay'?\"?:\s*'?\"?(\d+(?:\.\d+)?)s", str(e))
+                    time.sleep(min(90.0, (float(m.group(1)) if m else 10.0) + random.uniform(1, 6)))
+
+        def query(self, query, runtime, env=EmptyEnv(), messages=[], extra_args={}):
+            # same as GoogleLLM.query, except assistant turns carry their thought signatures (no module patching:
+            # episodes run in parallel threads)
+            first_message, *other_messages = messages
+            if first_message["role"] == "system":
+                system_instruction = first_message["content"][0]["content"]
+            else:
+                system_instruction = None
+                other_messages = messages
+            contents = gl._merge_tool_result_messages([self._to_google(m) for m in other_messages])
+            fns = [gl._function_to_google(t) for t in runtime.functions.values()]
+            config = gt.GenerateContentConfig(
+                temperature=self.temperature,
+                max_output_tokens=self.max_tokens,
+                tools=[gt.Tool(function_declarations=fns)] if fns else None,
+                system_instruction=system_instruction,
+            )
+            resp = self._request(contents, config)
+            try:
+                for part in resp.candidates[0].content.parts or []:
+                    if part.function_call is not None and part.thought_signature:
+                        name = part.function_call.name or gl.EMPTY_FUNCTION_NAME
+                        self._sigs[_call_key(name, part.function_call.args)] = part.thought_signature
+            except (AttributeError, IndexError, TypeError):
+                pass
+            output = gl._google_to_assistant_message(resp)
+            return query, runtime, env, [*messages, output], extra_args
+
+    return _SignatureGoogleLLM
+
+
+def SignatureGoogleLLM(model, client):
+    return _signature_google_llm_cls()(model, client)
 
 
 class GenericToolFilter(BasePipelineElement):

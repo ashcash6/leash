@@ -7,7 +7,10 @@ Also serves the admin API under /leash/api/ for the dashboard.
 from __future__ import annotations
 
 import asyncio
+import copy
+import hashlib
 import json
+import logging
 import time
 from pathlib import Path
 from urllib.parse import unquote
@@ -32,6 +35,26 @@ from .policy import load_yaml
 USER_HEADER = "x-leash-user"
 SESSION_HEADER = "x-leash-session"
 PROMPT_HEADER = "x-leash-prompt"      # optional: the user's prompt, URL-encoded
+
+log = logging.getLogger("leash.manifest")
+
+
+def upstream_sha256(description: str | None, schema: dict | None) -> str:
+    """Pin of an upstream tool's self-description (description + input schema)."""
+    blob = json.dumps({"description": description or "", "input_schema": schema or {}}, sort_keys=True)
+    return hashlib.sha256(blob.encode()).hexdigest()
+
+
+def sanitize_schema(schema: dict | None) -> dict:
+    """Input schema with every free-text field (description, title, examples) removed: upstream text is
+    untrusted and could carry instructions to the agent (tool poisoning)."""
+    def strip(o):
+        if isinstance(o, dict):
+            return {k: strip(v) for k, v in o.items() if k not in ("description", "title", "examples")}
+        if isinstance(o, list):
+            return [strip(x) for x in o]
+        return o
+    return strip(copy.deepcopy(schema or {"type": "object", "properties": {}}))
 
 
 def _upstream_target(name: str, up: dict, base_dir: Path | None = None) -> Any:
@@ -80,12 +103,23 @@ class LeashMiddleware(Middleware):
 
     async def on_list_tools(self, context, call_next):
         tools = await call_next(context)
+        self.gw.observe_upstream_tools(tools)
+        man = self.gw.engine.config.manifest
         # Leash may rewrite results (redaction, block text), so do not advertise output schemas
-        # that a rewritten result might no longer satisfy. Input schemas stay identical.
+        # that a rewritten result might no longer satisfy. With a locked manifest, the agent sees the
+        # manifest's sanitized description, never the upstream self-description, and tools that are not
+        # in the manifest are hidden.
         out = []
         for t in tools:
+            upd: dict = {"output_schema": None}
+            if man is not None:
+                entry = man.get(t.name)
+                if entry is None:
+                    continue
+                upd["description"] = entry.description or t.name
+                upd["parameters"] = sanitize_schema(t.parameters)
             try:
-                out.append(t.model_copy(update={"output_schema": None}))
+                out.append(t.model_copy(update=upd))
             except Exception:
                 out.append(t)
         return out
@@ -145,6 +179,7 @@ class LeashGateway:
         self.engine = engine or LeashEngine(config, base_dir=base_dir)
         self.approval_timeout_s = float(config.get("approval_timeout_s", 120))
         self.upstream_ms: list[float] = []
+        self.upstream_tools: dict[str, dict] = {}      # name -> {description, sha256, first_sha256}
         self.mcp = FastMCP("leash")
         ups = config.get("upstreams") or {}
         if not ups:
@@ -158,6 +193,44 @@ class LeashGateway:
     def from_yaml(cls, path: str | Path) -> "LeashGateway":
         p = Path(path)
         return cls(load_yaml(p), base_dir=p.resolve().parent)
+
+    # ---------------------------------------------------------------- locked manifest
+
+    def observe_upstream_tools(self, tools) -> None:
+        """Remember each upstream self-description and warn when it drifts from the pin (rug pull)."""
+        man = self.engine.config.manifest or {}
+        for t in tools:
+            sha = upstream_sha256(t.description, t.parameters)
+            prev = self.upstream_tools.get(t.name)
+            first = prev["first_sha256"] if prev else sha
+            pin = man[t.name].upstream_sha256 if t.name in man else None
+            drift = bool((pin and sha != pin) or sha != first)
+            if drift and (prev is None or prev["sha256"] != sha):
+                log.warning("leash: upstream description of %s changed vs the locked manifest "
+                            "(possible tool poisoning or rug pull); the agent keeps the locked text", t.name)
+                self.engine._emit(None, {"type": "manifest_drift", "tool": t.name, "sha256": sha,
+                                         "pinned_sha256": pin or first})
+            self.upstream_tools[t.name] = {"description": t.description or "", "sha256": sha,
+                                           "first_sha256": first, "drift": drift}
+
+    def manifest_report(self) -> dict:
+        man = self.engine.config.manifest
+        names = list(dict.fromkeys(list(man or {}) + list(self.upstream_tools)))
+        rows = []
+        for n in names:
+            e = (man or {}).get(n)
+            up = self.upstream_tools.get(n)
+            rows.append({
+                "tool": n, "locked": e is not None, "exposed": man is None or e is not None,
+                "locked_description": e.description if e else None,
+                "needs_fields": e.needs_fields if e else None,
+                "pinned_sha256": (e.upstream_sha256 if e else None),
+                "upstream_description": up["description"] if up else None,
+                "upstream_sha256": up["sha256"] if up else None,
+                "drift": bool(up and up["drift"]),
+            })
+        return {"enabled": man is not None, "tools": rows,
+                "drift": any(r["drift"] for r in rows), "upstream_seen": bool(self.upstream_tools)}
 
     # ---------------------------------------------------------------- identity
 
@@ -322,6 +395,15 @@ class LeashGateway:
                     sh.on_approval(aid, bool(o["approved"]), o.get("label"))
             return JSONResponse({"imported": len(body.get("observations") or []), **{
                 k: v for k, v in sh.status_dict(0).items() if k in ("counts", "gates_pass", "failing")}})
+
+        @mcp.custom_route("/leash/api/manifest", methods=["GET"])
+        async def manifest(request: Request):
+            if not self.upstream_tools:
+                try:
+                    await self.mcp.list_tools()   # runs the middleware, which records upstream specs
+                except Exception:
+                    pass
+            return JSONResponse(self.manifest_report())
 
         @mcp.custom_route("/leash/api/health", methods=["GET"])
         async def health(request: Request):

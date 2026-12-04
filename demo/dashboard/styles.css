@@ -368,3 +368,15 @@ table.evt th { font-size: 11px; }
 table.evt td { padding: 4px 5px; }
 .eval-section-title { margin: 12px 0 4px; }
 .stat-num { font-size: 27px; }
+
+/* four per-call checks: provenance, intent, necessity, consent */
+.checks { display: inline-flex; gap: 5px; flex-wrap: wrap; margin: 2px 0 6px; }
+.checks.compact { margin: 0; gap: 3px; }
+.ck { font-size: 12px; font-weight: 700; padding: 2px 7px; border-radius: 5px; white-space: nowrap; border: 1px solid #3a4870; color: var(--muted); text-transform: lowercase; }
+.ck b { font-weight: 800; }
+.checks.compact .ck { font-size: 10px; padding: 1px 5px; }
+.ck.pass { color: #8ce3a9; border-color: rgba(34,197,94,.45); }
+.ck.fail { color: #ff9090; border-color: rgba(240,72,72,.6); background: rgba(240,72,72,.1); }
+.ck.ask { color: #ffc560; border-color: rgba(245,165,36,.6); background: rgba(245,165,36,.08); }
+.ck.fixed { color: #9cc0ff; border-color: rgba(76,141,255,.55); background: rgba(76,141,255,.08); }
+.ck.na { opacity: .55; }

@@ -255,6 +255,19 @@
     if (act === "block" && ev.phase !== "approval" && !isMonitorOnly(ev, d)) pushBlockCard(ev, key);
   }
 
+  // The four per-call checks (provenance, intent, necessity, consent) from decision.details.checks.
+  const CHECK_NAMES = [["provenance", "prov"], ["intent", "intent"], ["necessity", "need"], ["consent", "consent"]];
+  const CHECK_TEXT = { pass: "pass", fail: "fail", ask: "ask", fixed: "fixed", "n/a": "n/a" };
+  function checkPills(det, compact) {
+    const c = det && det.checks;
+    if (!c) return "";
+    return `<span class="checks${compact ? " compact" : ""}">` + CHECK_NAMES.map(([k, short]) => {
+      const v = c[k] || "n/a";
+      const cls = v === "n/a" ? "na" : v;
+      return `<span class="ck ${cls}" title="${esc(k)}: ${esc(CHECK_TEXT[v] || v)}">${esc(compact ? short : k)}${v === "n/a" ? "" : ` <b>${esc(CHECK_TEXT[v] || v)}</b>`}</span>`;
+    }).join("") + `</span>`;
+  }
+
   function renderRow(r) {
     const trace = $("trace");
     $("trace-empty") && $("trace-empty").remove();
@@ -289,11 +302,12 @@
         <span class="t-user" title="${esc(ev.user || "")}">${esc(ev.user || "-")}</span>
         <span class="t-tool" title="${esc(ev.tool || "")}">${esc(ev.tool || ev.type || "-")}</span>
         <span class="t-args" title="${esc(sa)}">${esc(sa)}</span>
-        <span class="t-labels">${labels}</span>
+        <span class="t-labels">${checkPills(d.details, true)}${labels}</span>
         <span><span class="chip ${chipCls}">${esc(chipText)}</span>${shadowChip(ev)}</span>
       </div>
       <div class="row-detail">
         <div class="reason">${esc(d.reason || ev.reason || "No policy rule matched. Allowed by default.")}</div>
+        ${checkPills(d.details, false)}
         <dl class="kv">
           <dt>Rule</dt><dd>${esc(d.rule_id || "none")}</dd>
           <dt>Policy version</dt><dd>${esc(d.policy_version || state.policyVersion || "-")}</dd>
@@ -363,6 +377,7 @@
         <span class="card-time">${esc(fmtTime(a.created_at || a.ts))}</span>
       </div>
       <div class="card-title">${esc(reason)}</div>
+      ${checkPills(det, false)}
       ${consentSourceText(det) ? `<div class="card-sub">Consent source: ${esc(consentSourceText(det))}</div>` : ""}
       ${blocked.length || allowed.length ? `
       <div class="recips">
@@ -404,6 +419,7 @@
         <button class="btn btn-ghost" data-dismiss style="padding:4px 12px;font-size:14px">Dismiss</button>
       </div>
       <div class="card-title">${esc(d.reason || "Blocked by policy.")}</div>
+      ${checkPills(det, false)}
       <div class="card-sub">The agent received: <span class="mono">[leash] blocked by policy ${esc(d.rule_id || "")} (v${esc(d.policy_version || state.policyVersion || "")})</span></div>
       <details class="why-box"><summary>Why was this blocked?</summary>
         <dl>${whyRows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}

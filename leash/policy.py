@@ -27,8 +27,40 @@ DEFAULT_PII_FIELDS = ["email", "phone", "name"]
 KNOWN_PREDICATES = {
     "sink", "contains", "flows", "dest_not_in", "context_taint", "purpose",
     "recipients_without_consent", "reader", "record_not_visible_to", "tool",
-    "dest_from", "session_holds", "purpose_in", "purpose_unsupported",
+    "dest_from", "session_holds", "purpose_in", "purpose_unsupported", "intent",
 }
+
+# PII fields the necessity check looks for in outbound args (notes are internal free text)
+DEFAULT_NECESSITY_FIELDS = ["email", "name", "phone", "notes"]
+
+
+@dataclass
+class ManifestEntry:
+    """Locked, sanitized spec for one tool. Upstream self-descriptions are never shown to the agent."""
+    name: str
+    description: str = ""
+    needs_fields: dict = field(default_factory=dict)   # purpose (or "default") -> [fields]
+    upstream_sha256: str | None = None                  # pin of the upstream description+schema
+
+    @classmethod
+    def from_cfg(cls, name: str, cfg) -> "ManifestEntry":
+        cfg = dict(cfg or {})
+        nf = cfg.get("needs_fields")
+        if nf is None:
+            needs = {}
+        elif isinstance(nf, dict):
+            needs = {str(k): list(v or []) for k, v in nf.items()}
+        else:
+            needs = {"default": list(nf)}
+        return cls(name=name, description=str(cfg.get("description") or "").strip(), needs_fields=needs,
+                   upstream_sha256=cfg.get("upstream_sha256"))
+
+    def needs(self, purpose: str | None) -> list[str] | None:
+        if not self.needs_fields:
+            return None
+        if purpose and purpose in self.needs_fields:
+            return self.needs_fields[purpose]
+        return self.needs_fields.get("default", next(iter(self.needs_fields.values())))
 
 
 @dataclass
@@ -132,6 +164,10 @@ class PolicyConfig:
         self.identity = cfg.get("identity") or {}
         self.default_user = self.identity.get("default_user", "u-sales-1")
         self.approval_timeout_s = float(cfg.get("approval_timeout_s", 120))
+        man = cfg.get("manifest")
+        self.manifest: dict[str, ManifestEntry] | None = (
+            {n: ManifestEntry.from_cfg(n, c) for n, c in (man or {}).items()} if isinstance(man, dict) else None)
+        self.necessity_fields = list(cfg.get("necessity_fields") or DEFAULT_NECESSITY_FIELDS)
 
     def tool(self, name: str) -> ToolSpec:
         spec = self.tools.get(name)

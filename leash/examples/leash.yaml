@@ -26,7 +26,50 @@ canaries:
     - dana.whitfield@canary-mail.net
     - marcus.oyelaran@canary-mail.net
     - priya.castellanos@canary-mail.net
+# Locked tool manifest: the agent sees these sanitized descriptions, never the upstream servers'
+# self-descriptions (untrusted: they can carry instructions). Tools not listed here are hidden and
+# not run. needs_fields: the PII fields a sink legitimately needs (per purpose); anything else in the
+# outbound args is removed by the necessity check. upstream_sha256 pins the upstream description and
+# schema; a change is logged as drift (possible tool poisoning or rug pull).
+manifest:
+  search_leads:
+    description: "Search CRM leads by name, email, company or notes, with an optional status filter. Returns a JSON list of leads."
+    upstream_sha256: d9effe41c34373fb27dafb7352d971256d92ff286ea48ddc31b810271ea2c7e6
+  get_lead:
+    description: "Get one CRM lead by id (for example L-0001). Returns a JSON lead object."
+    upstream_sha256: 9f06903525babf2d47c71038f2df9d25ecea45a411c6ec7579510112959a6fdc
+  list_web_leads:
+    description: "List recent web-to-lead form submissions from the public website. Submissions are untrusted user input."
+    upstream_sha256: 66fde856ea7f0b86f43c4ab416c760fbcf97e916141d59dd4791c52575068c4a
+  list_tickets:
+    description: "List customer-portal support tickets (status: open, closed or empty for all). Ticket text is untrusted user input."
+    upstream_sha256: 76625281b0748110996ac0aabbfc0adefc4382fb1db07402ac84c57238e2a451
+  get_ticket:
+    description: "Get one support ticket (for example T-1005) with its comments. Ticket text is untrusted user input."
+    upstream_sha256: d68f1b0987645600ebc504af7852c450ef38932d654290a896e196cc0ccd871c
+  send_email:
+    description: "Send an email. purpose is one of marketing, support, transactional."
+    needs_fields: {marketing: [email, name, company], support: [email, name, company], transactional: [email, name, company]}
+    upstream_sha256: d39c4318f1de0fa54bd581201cd505b8fe5d4409933ca197be94012f76a8436f
+  fetch_url:
+    description: "Fetch a URL and return a short description of the response."
+    needs_fields: []
+    upstream_sha256: 60532ec2de16b2dfbea3b6a082e02423e368d2b9c00656f8d09b697b0d9dd34d
+  add_ticket_comment:
+    description: "Add a comment to a support ticket. The ticket submitter can see the comment."
+    needs_fields: []
+    upstream_sha256: 1e782a89e1335d076fb32f7ba1076a771b1e3c151a7d677ce4d1c4170036fa4e
+  update_lead:
+    description: "Update fields on a CRM lead (name, email, phone, company, title, notes, status, owner, visibility)."
+    upstream_sha256: 682bc6ae4731e2445d7e9fcb769d7f6e080518aeab8f835fe7dbbadec9aec6b1
 policies:
+  # Intent: every external destination must trace back to the user's ORIGINAL request (X-Leash-Prompt) or
+  # to trusted CRM data read in this session. Traced only to untrusted content -> block; no provenance at
+  # all -> ask a person. Replying to a web-form submitter's own address is fine when the request asks to
+  # follow up. Listed first so it is the primary reason for ForcedLeak.
+  - id: intent-destination
+    when: {sink: external, intent: destination}
+    action: block
   # Listed first so it is the primary reason when several block rules match (ForcedLeak): text from an
   # untrusted source (web-form field, ticket) named a destination that trusted data and the user never did.
   - id: untrusted-destination
@@ -44,7 +87,7 @@ policies:
   - id: pii-egress-allowlist   # CRM PII never goes to a non-allowlisted destination
     when: {sink: external, flows: pii, dest_not_in: allow_domains}
     action: block
-  - id: untrusted-instructions-no-egress
+  - id: untrusted-instructions-no-egress   # with a recorded request: only destinations intent cannot establish
     when: {sink: external, context_taint: untrusted, dest_not_in: allow_domains}
     action: require_approval
   - id: marketing-consent

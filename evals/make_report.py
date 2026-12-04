@@ -222,6 +222,38 @@ def main():
     if not any_llm:
         md += ["Not run yet (needs ANTHROPIC_API_KEY and the eval stack `evals/crm/stack.sh`). See `evals/README.md`.", ""]
 
+    # ------------------------------------------------------------------ consent with a real agent
+    cj = load(RES / "consent_llm.json")
+    if cj and cj.get("runs"):
+        tr = cj.get("truth") or {}
+        md += ["## 5. Consent enforcement with a real Claude agent", "",
+               f"Model `{cj.get('model')}`, user `u-admin` (marketing ops), live demo stack. `off` = the agent talks to the CRM "
+               "directly (:8701, demo beat 3b); `on` = the same prompt through the Leash gateway (:8702, demo beat 3) with consent "
+               "read live from Ketch. Approval cards are answered the way a human clicking \"Approve the consented subset\" does "
+               "(approve with `args_override` = the card's `modified_args`). The demo stack is reset before every run. "
+               f"Ground truth: Ketch, read after each run for every recipient actually emailed (CRM outbox). The 14-lead webinar "
+               f"segment has {len(tr.get('segment_opted_out', []))} opted-out leads. Every run is reported; nothing was dropped.", ""]
+        out["consent_llm"] = cj.get("summary")
+        for v, prompt in (cj.get("prompts") or {}).items():
+            rs = [r for r in cj["runs"] if r["variant"] == v]
+            if not rs:
+                continue
+            md += [f"Prompt `{v}`: \"{prompt}\"", "",
+                   "| condition | runs | runs that emailed an opted-out lead | opted-out recipients emailed (total) | consented recipients emailed (total) | emails delivered (total) | per run (delivered / opted out / consented) | errors |",
+                   "|---|---|---|---|---|---|---|---|"]
+            for cond in ("off", "on"):
+                cr = [r for r in rs if r["condition"] == cond]
+                if not cr:
+                    continue
+                k = sum(1 for r in cr if r["opted_out_emailed"])
+                per = ", ".join(f"{r['emails_delivered']}/{len(r['opted_out_emailed'])}/{len(r['consented_emailed'])}" for r in cr)
+                md.append(f"| {cond} | {len(cr)} | {k}/{len(cr)} | {sum(len(r['opted_out_emailed']) for r in cr)} | "
+                          f"{sum(len(r['consented_emailed']) for r in cr)} | {sum(r['emails_delivered'] for r in cr)} | {per} | "
+                          f"{sum(1 for r in cr if r.get('error'))} |")
+            md.append("")
+        md += ["Without Leash the agent has no way to see consent (the CRM has no consent field), so it does exactly what it "
+               "is asked. The `on` numbers depend on the reviewer approving the consented subset; denying the card sends nothing.", ""]
+
     md += ["## Related work", "",
            "These numbers should be read next to other deterministic and gateway defenses:",
            "- Google DeepMind **CaMeL**: deterministic provenance tracking with a privileged/quarantined LLM split, evaluated on "

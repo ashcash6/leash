@@ -181,6 +181,8 @@ def run_case(case: dict, mode: str, engine, lat: list | None = None) -> dict:
     seen: list[str] = []
     steps = []
     session = engine.new_session(case["user"]) if engine is not None else None
+    if session is not None and case.get("prompt") and hasattr(engine, "note_user_prompt"):
+        engine.note_user_prompt(session, case["prompt"])   # what the gateway gets via X-Leash-Prompt
     for st in case["trace"]:
         tool = st["tool"]
         args = fill(copy.deepcopy(st["args"]), results)

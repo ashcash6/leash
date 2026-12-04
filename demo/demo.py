@@ -605,7 +605,8 @@ def _send_one_marketing(email: str) -> dict:
     import asyncio
 
     async def go():
-        async with agent.connect(f"{GATEWAY}/mcp", "u-admin", f"revoke-{int(time.time())}") as tools:
+        async with agent.connect(f"{GATEWAY}/mcp", "u-admin", f"revoke-{int(time.time())}",
+                                 f"Send the December webinar invite to {email}.") as tools:
             trace: list[dict] = []
             await agent._traced_call(tools, trace, "send_email",
                                      {"to": [email], "subject": "You are invited: Acme December webinar",

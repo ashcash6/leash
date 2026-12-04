@@ -55,6 +55,7 @@ def upstream():
 def gateway(upstream, tmp_path_factory):
     cfg = load_yaml(EXAMPLE)
     cfg["upstreams"] = {"crm": {"url": upstream}}
+    cfg["manifest"]["sent_log"] = {"description": "Test-only log of sent email."}   # test inspection tool
     cfg.pop("consent", None)
     cfg["audit"] = {"path": str(tmp_path_factory.mktemp("audit") / "audit.jsonl")}
     cfg["approval_timeout_s"] = 5
@@ -82,11 +83,18 @@ def test_tools_reexposed(gateway, upstream):
 
     async def go():
         async with Client(upstream) as up, client(base) as c:
-            a = {t.name: t.input_schema for t in await up.list_tools()}
-            b = {t.name: t.input_schema for t in await c.list_tools()}
+            a = {t.name: t for t in await up.list_tools()}
+            b = {t.name: t for t in await c.list_tools()}
             return a, b
     a, b = asyncio.run(go())
-    assert a == b and "send_email" in b
+    man = gw.engine.config.manifest
+    # locked manifest: only manifest tools are exposed, with the manifest's description, and the schema
+    # keeps its structure but loses upstream free text
+    assert set(b) == set(a) & set(man) and "send_email" in b
+    for n, t in b.items():
+        assert t.description == man[n].description
+        assert set(t.input_schema.get("properties", {})) == set(a[n].input_schema.get("properties", {}))
+        assert "description" not in json.dumps(t.input_schema)
 
 
 def test_forcedleak_through_proxy(gateway):

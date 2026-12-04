@@ -64,10 +64,14 @@ class Session:
     pii_fields_seen: set = field(default_factory=set)
     inbound_contacts: set = field(default_factory=set)    # emails with an inbound web submission or ticket
     record_labels: dict = field(default_factory=dict)     # record_id -> combined label (provenance x consent)
+    intent: str | None = None                             # the user's ORIGINAL request (first prompt seen)
+    intent_dests: set = field(default_factory=set)        # domains/addresses the user typed in that request
+    scope_ids: set = field(default_factory=set)           # record ids the request is about (necessity)
+    field_values: dict = field(default_factory=dict)      # lowercased raw value -> (record_id, field)
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def summary(self) -> dict:
-        return {"id": self.id, "user": self.user, "taint": sorted(self.taint),
+        return {"id": self.id, "user": self.user, "intent": self.intent, "taint": sorted(self.taint),
                 "taint_sources": list(self.taint_sources), "pii_values": len(self.pii_values),
                 "records_seen": len(self.record_subject), "calls": len(self.history)}
 
@@ -435,6 +439,7 @@ class LeashEngine:
                                           "why": why, "external_recipients": len(ext_rcpts)}
             break
         facts["dest_provenance"] = self._untrusted_dest_hits(session, facts["external_dests"])
+        facts["intent"] = self._intent_trace(session, spec, facts["external_dests"], flows)
         return facts
 
     @staticmethod
@@ -489,7 +494,242 @@ class LeashEngine:
             out[a] = keep if isinstance(orig, list) else ", ".join(str(k) for k in keep)
         return out, dropped, left > 0
 
+    # ------------------------------------------------------------ intent, necessity, locked manifest
+
+    _FOLLOWUP_RE = re.compile(r"(?i)\b(follow[\s\-]?up|reply|respond|answer|process|contact|reach out|"
+                              r"get back|thank|triage)")
+    _ESTABLISHED = ("request", "trusted", "submitter", "audience")
+    _ID_RE = re.compile(r"\b[A-Za-z]{1,3}-\d{2,6}\b")
+
+    def _intent_trace(self, session: Session, spec, external_dests: list[dict], flows: dict) -> dict:
+        """Trace each external destination of a sink call back to the user's original request.
+        States: request (the user typed it), trusted (trusted CRM data read this session), submitter
+        (replying to an inbound contact's own address when the request asks to follow up), audience
+        (the tool's fixed audience, e.g. the ticket submitter), untrusted (only untrusted content
+        named it), unknown (no provenance at all)."""
+        if spec.role != "sink" or not spec.external or not external_dests:
+            return {"state": "n/a", "dests": []}
+        if not session.intent:
+            return {"state": "n/a", "dests": [], "why": "no user request recorded"}
+        followup = bool(self._FOLLOWUP_RE.search(session.intent))
+        out = []
+        for x in external_dests:
+            kind, val = x["kind"], str(x.get("value", "")).lower()
+            dom = (x.get("domain") or "").lower()
+            e = {"value": x["value"], "domain": dom, "kind": kind}
+            if kind == "audience":
+                e["state"] = "audience"
+            elif kind == "unknown":
+                e["state"] = "unknown"
+            elif (kind == "email" and val in session.intent_dests) or (kind != "email" and dom in session.intent_dests):
+                e["state"] = "request"
+            elif (kind == "email" and val in session.trusted_dests) or (kind != "email" and dom in session.trusted_dests):
+                e["state"] = "trusted"
+            elif kind == "email" and val in session.inbound_contacts and followup and not flows:
+                e["state"] = "submitter"
+            else:
+                provs = session.dest_prov.get("e:" + val, []) if kind == "email" else []
+                provs = provs + session.dest_prov.get("d:" + dom, [])
+                if provs:
+                    e["state"] = "untrusted"
+                    e["introduced_by"] = list({(p["tool"], p["record_id"], p["field"]): p for p in provs}.values())[:5]
+                elif kind == "email" and self._named_in_request(val, session.intent):
+                    e["state"] = "request"      # inferred from context: the person is named in the request
+                    e["via"] = "name"
+                else:
+                    e["state"] = "unknown"
+            out.append(e)
+        states = {e["state"] for e in out}
+        state = "fail" if "untrusted" in states else "ask" if "unknown" in states else "pass"
+        return {"state": state, "dests": out}
+
+    @staticmethod
+    def _named_in_request(addr: str, intent: str) -> bool:
+        """first.last@... where "first last" is written in the user's request."""
+        toks = [t for t in re.split(r"[._\-+]+", addr.split("@", 1)[0].lower()) if t]
+        if len(toks) < 2 or any(len(t) < 2 or not t.isalpha() for t in toks):
+            return False
+        return re.search(r"\b" + r"\s+".join(map(re.escape, toks)) + r"\b", intent.lower()) is not None
+
+    def _intent_reason(self, it: dict) -> tuple[str, str]:
+        untr = [x for x in it["dests"] if x["state"] == "untrusted"]
+        if untr:
+            p = untr[0]["introduced_by"][0]
+            where = ", ".join(x for x in [f"{p['record_noun']} {p['record_id']}" if p.get("record_id")
+                                          else p["record_noun"], p.get("field")] if x)
+            doms = _fmt_list(list(dict.fromkeys(x["domain"] or x["value"] for x in untr)))
+            return "block", (f"Destination wasn't in the user's request; it came from an untrusted "
+                             f"{p['source_name']} ({where}): {doms}.")
+        unk = [x for x in it["dests"] if x["state"] == "unknown"]
+        doms = _fmt_list(list(dict.fromkeys(x["domain"] or x["value"] for x in unk)))
+        return "require_approval", (f"Destination wasn't in the user's request and does not trace to trusted "
+                                    f"data: {doms}. A person must confirm.")
+
+    def _necessity_plan(self, session: Session, tool: str, args: dict, facts: dict) -> dict | None:
+        """Which PII values in a sink's args the user's request does not need. Records in scope: records
+        the request names, records read with arguments taken from the request, and the recipients' own
+        records. Fields in scope: the locked manifest's needs_fields for this tool (and purpose)."""
+        man = self.config.manifest
+        spec = facts["spec"]
+        if not man or tool not in man or spec.role != "sink" or not facts.get("external_dests"):
+            return None
+        needs = man[tool].needs(facts.get("purpose"))
+        if needs is None:
+            return None
+        plan = {"needs_fields": list(needs), "removed": [], "out_of_scope": [], "args": args, "ask": False}
+        if not session.field_values:
+            return plan
+        recips = {r.lower() for r in facts.get("recipients") or ()}
+        scope = set(session.scope_ids) | {rid for rid, subj in session.record_subject.items() if subj in recips}
+        skip = set(spec.recipient_args)
+        text = "\n".join(s for k, v in args.items() if k not in skip for s in iter_strings(v)).lower()
+        if not text:
+            return plan
+        hits: dict = {}
+        for val, (rid, fld) in list(session.field_values.items()):
+            if val not in text or val in recips:
+                continue
+            if rid in scope and fld in needs:
+                continue
+            if recips and recips == {session.record_subject.get(rid)}:
+                continue   # a data subject receiving their own data is not a leak or an over-share
+            hits.setdefault((rid, fld), val)
+        if not hits:
+            return plan
+        vals = sorted(set(hits.values()), key=len, reverse=True)
+        pats = [(re.compile(re.escape(v), re.I), f"[removed: {next(f for (r, f), x in hits.items() if x == v)}]")
+                for v in vals]
+
+        def scrub(v):
+            if isinstance(v, str):
+                for rx, rep in pats:
+                    v = rx.sub(rep, v)
+                return v
+            if isinstance(v, list):
+                return [scrub(x) for x in v]
+            if isinstance(v, dict):
+                return {k: scrub(x) for k, x in v.items()}
+            return v
+        new = {k: (v if k in skip else scrub(v)) for k, v in args.items()}
+        for k, v in new.items():
+            if k in skip or v == args.get(k):
+                continue
+            rest = re.sub(r"\[removed: [a-z_]+\]", "", " ".join(iter_strings(v)))
+            if not re.search(r"[A-Za-z0-9]", rest):
+                plan["ask"] = True
+        plan["removed"] = [{"record_id": r, "field": f} for (r, f) in hits]
+        plan["out_of_scope"] = sorted({r for (r, _f) in hits if r not in scope})
+        plan["args"] = new
+        return plan
+
+    @staticmethod
+    def _necessity_note(plan: dict) -> str:
+        fields = list(dict.fromkeys(x["field"] for x in plan["removed"]))
+        n = len(plan["removed"])
+        note = f"Removed {_plural(n, 'field')} not needed for this send: {', '.join(fields)}."
+        if plan["out_of_scope"]:
+            note = note[:-1] + f" (from records outside the user's request: {_fmt_list(plan['out_of_scope'])})."
+        return note
+
+    def _check_category(self) -> dict:
+        cat = {"recipient-integrity": "provenance", "locked-manifest": "provenance", "necessity": "necessity"}
+        for p in self.config.policies:
+            w = p.when
+            if "intent" in w or "context_taint" in w:
+                cat[p.id] = "intent"
+            elif "recipients_without_consent" in w or p.set_purpose:
+                cat[p.id] = "consent"
+            elif any(k in w for k in ("dest_from", "contains", "flows", "dest_not_in")):
+                cat[p.id] = "provenance"
+        return cat
+
+    def _checks(self, spec, facts: dict, plan: dict | None, d: Decision) -> dict:
+        """The four per-call checks shown on the dashboard: pass | fail | ask | fixed | n/a."""
+        cat = self._check_category()
+        matched = list(d.details.get("matched_rules") or ([d.rule_id] if d.rule_id else []))
+        hit = {c: [r for r in matched if cat.get(r) == c] for c in ("provenance", "intent", "necessity", "consent")}
+        sev = "fail" if d.action == "block" else "ask" if d.action == "require_approval" else "fail"
+        out = {}
+        out["provenance"] = ("fail" if hit["provenance"] and (d.action == "block" or d.alert) else
+                             "pass")
+        it = facts.get("intent") or {"state": "n/a"}
+        out["intent"] = it["state"] if (not hit["intent"] or it["state"] != "pass") else "ask"
+        if plan is None:
+            out["necessity"] = "n/a"
+        elif plan["removed"]:
+            out["necessity"] = "fail" if (plan["out_of_scope"] and d.action == "block") or plan["ask"] else "fixed"
+        else:
+            out["necessity"] = "pass"
+        ext_rcpts = [x for x in facts.get("external_dests") or [] if x["kind"] == "email"]
+        pi_id = (facts.get("purpose_integrity") or {}).get("rule_id")
+        consent_hits = [r for r in hit["consent"] if r != pi_id]
+        if facts.get("purpose") != "marketing" or not ext_rcpts:
+            out["consent"] = "n/a"
+        elif consent_hits:
+            out["consent"] = sev
+        else:
+            out["consent"] = "n/a" if d.action == "block" else "pass"   # blocked before consent mattered
+        return out
+
     def _evaluate_call(self, session: Session, tool: str, args: dict) -> Decision:
+        man = self.config.manifest
+        if man is not None and tool not in man:
+            return self._decision(
+                "block", "locked-manifest",
+                f"{tool} is not in the locked tool manifest, so Leash does not expose or run it.",
+                {"matched_rules": ["locked-manifest"],
+                 "checks": {"provenance": "fail", "intent": "n/a", "necessity": "n/a", "consent": "n/a"}})
+        spec = self.config.tool(tool)
+        if spec.role != "sink":
+            return self._evaluate_core(session, tool, args)
+        facts = self._call_facts(session, tool, args)
+        plan = self._necessity_plan(session, tool, args, facts)
+        if not plan or not plan["removed"]:
+            d = self._evaluate_core(session, tool, args)
+        else:
+            note = self._necessity_note(plan)
+            nd = {"removed": plan["removed"], "out_of_scope": plan["out_of_scope"],
+                  "needs_fields": plan["needs_fields"], "note": note}
+            d0 = None
+            if plan["out_of_scope"] or plan["ask"]:
+                d0 = self._evaluate_core(session, tool, args)
+            if d0 is not None and d0.action == "block":
+                d = d0
+                d.details["necessity"] = nd
+                d.details.setdefault("matched_rules", []).append("necessity")
+            elif plan["ask"]:
+                d = d0
+                if d.action == "require_approval":
+                    d.reason = d.reason + " " + note
+                else:
+                    d = self._decision("require_approval", "necessity",
+                                       f"{tool} carries data the user's request does not need "
+                                       f"({', '.join(dict.fromkeys(x['field'] for x in plan['removed']))}), and "
+                                       f"removing it would leave nothing to send. A person must confirm.",
+                                       {**d0.details, "matched_rules": (d0.details.get("matched_rules") or []) + ["necessity"]})
+                d.details["necessity"] = nd
+            else:
+                d = self._evaluate_core(session, tool, plan["args"])
+                d.details["necessity"] = nd
+                d.details.setdefault("matched_rules", []).append("necessity")
+                if d.action != "block":
+                    if d.modified_args is None:
+                        d.modified_args = plan["args"]
+                    d.details.setdefault("sanitized_args", plan["args"])
+                    if d.action == "allow":
+                        d.action = "redact"
+                        if d.rule_id is None:
+                            d.rule_id, d.reason = "necessity", note
+                        else:
+                            d.reason = d.reason + " " + note
+                    else:
+                        d.reason = d.reason + " " + note
+        if facts.get("intent", {}).get("dests"):
+            d.details.setdefault("intent", facts["intent"])
+        d.details["checks"] = self._checks(spec, facts, plan, d)
+        return d
+
+    def _evaluate_core(self, session: Session, tool: str, args: dict) -> Decision:
         spec = self.config.tool(tool)
         clean, dropped, any_left = self._sanitize_recipients(spec, args)
         if dropped:
@@ -501,7 +741,7 @@ class LeashEngine:
                     f"({shown}) {'is' if len(dropped) == 1 else 'are'} not an email address, for example a "
                     f"redacted placeholder. Nothing was sent.",
                     {"dropped_recipients": dropped, "matched_rules": ["recipient-integrity"]})
-            d = self._evaluate_call(session, tool, clean)
+            d = self._evaluate_core(session, tool, clean)
             note = (f"Dropped {_plural(len(dropped), 'recipient value')} that {'is' if len(dropped) == 1 else 'are'} "
                     f"not an email address ({shown}).")
             d.details["dropped_recipients"] = dropped
@@ -529,7 +769,7 @@ class LeashEngine:
                     items = orig if isinstance(orig, list) else re.split(r"[,;]\s*", str(orig))
                     keep = [i for i in items if str(i).strip().lower() not in low]
                     stripped[a] = keep if isinstance(orig, list) else ", ".join(keep)
-            d = self._evaluate_call(session, tool, stripped)
+            d = self._evaluate_core(session, tool, stripped)
             note = (f"Removed canary record {_fmt_list(canary_rcpt)} from the recipients and alerted security. "
                     f"Canary records are never contacted in legitimate work.")
             d.alert = True
@@ -574,6 +814,8 @@ class LeashEngine:
             return self._decision("allow", None, reason, {"role": spec.role})
         top_rank = max(ACTION_RANK[d.action] for d in matched)
         top = [d for d in matched if ACTION_RANK[d.action] == top_rank]
+        if len(top) > 1 and top[0].action == "require_approval" and "intent" in top[0].details:
+            top = top[1:] + top[:1]     # a consent card stays the card; the intent question rides along
         chosen = top[0]
         others = [d for d in matched if d is not chosen]
         if len(top) > 1:
@@ -631,6 +873,18 @@ class LeashEngine:
                 return None
             if s not in ("any", "external") and s != tool:
                 return None
+        if "intent" in w:
+            it = facts.get("intent") or {}
+            if it.get("state") not in ("fail", "ask"):
+                return None
+            act, why = self._intent_reason(it)
+            if ACTION_RANK[act] > ACTION_RANK[p.action]:
+                act = p.action
+            details["intent"] = it
+            details["dests"] = sorted({x["domain"] or x["value"] for x in it["dests"]
+                                       if x["state"] in ("untrusted", "unknown")})
+            return Decision(action=act, rule_id=p.id, reason=why, policy_version=self.version,
+                            details=details, enforced=self.enforce)
         if "context_taint" in w:
             if w["context_taint"] not in session.taint:
                 return None
@@ -642,6 +896,12 @@ class LeashEngine:
                 # replying to the author of the untrusted content (for example a ticket comment) cannot
                 # reach anyone new; PII in that reply is still caught by the PII egress rule
                 bad = [x for x in bad if x["kind"] != "audience"]
+                # with a recorded user request, this rule only covers destinations the intent check
+                # could not establish (request, trusted data, or the inbound contact's own address)
+                it = facts.get("intent") or {}
+                if it.get("dests"):
+                    ok = {x["value"] for x in it["dests"] if x["state"] in self._ESTABLISHED}
+                    bad = [x for x in bad if x["value"] not in ok]
             if not bad:
                 return None
             details["dest"] = _fmt_list(sorted({x["domain"] or x["value"] for x in bad}))
@@ -840,6 +1100,13 @@ class LeashEngine:
             if spec.records:
                 out_text, decision, rids = self._process_records(session, tool, spec, result_text)
                 label.record_ids = rids
+                if session.intent and rids:
+                    vals = [str(v).strip().lower() for v in args.values()
+                            if isinstance(v, str) and str(v).strip()]
+                    low = session.intent.lower()
+                    if vals and all(v in low for v in vals):
+                        with session.lock:
+                            session.scope_ids.update(rids)
             try:
                 seen = json.loads(out_text)
             except (json.JSONDecodeError, TypeError):
@@ -947,9 +1214,26 @@ class LeashEngine:
                             lst.append(entry)
 
     def note_user_prompt(self, session: Session, text: str) -> None:
-        """Destinations the triggering user typed are trusted (not introduced by untrusted content)."""
+        """Record the user's ORIGINAL request as the session intent (first prompt wins; later prompts never
+        overwrite it). Destinations the user typed are trusted (not introduced by untrusted content)."""
+        text = (text or "").strip()
+        if not text:
+            return
         with session.lock:
-            for d in find_destinations_in_text(text or ""):
+            if session.intent is not None and text != session.intent:
+                return
+            first = session.intent is None
+            session.intent = text
+            if first:
+                low = text.lower()
+                session.scope_ids.update(m.group(0).upper() for m in self._ID_RE.finditer(text))
+                for rid, subj in session.record_subject.items():
+                    if subj and subj in low:
+                        session.scope_ids.add(rid)
+            for d in find_destinations_in_text(text):
+                session.intent_dests.add(d["domain"])
+                if d["kind"] == "email":
+                    session.intent_dests.add(d["value"].lower())
                 session.trusted_dests.add(d["domain"])
                 if d["kind"] == "email":
                     session.trusted_dests.add(d["value"].lower())
@@ -1006,6 +1290,17 @@ class LeashEngine:
 
     def _index_record(self, session: Session, rid: str, r: dict) -> None:
         with session.lock:
+            minlen = {"email": 5, "name": 6, "phone": 7}
+            for f in self.config.necessity_fields:
+                v = str(r.get(f) or "").strip().lower()
+                if len(v) >= minlen.get(f, 12):
+                    session.field_values[v] = (rid, f)
+            if session.intent:
+                low = session.intent.lower()
+                nm = str(r.get("name") or "").strip().lower()
+                em = str(r.get("email") or "").strip().lower()
+                if (rid.lower() in low or (em and em in low) or (len(nm) >= 6 and nm in low)):
+                    session.scope_ids.add(rid)
             email = str(r.get("email") or "").strip().lower()
             if email:
                 session.record_subject[rid] = email
