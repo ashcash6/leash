@@ -1,0 +1,39 @@
+{
+ "hook": [
+  "In 2025, researchers hid a few lines of text in a Salesforce web-to-lead form.",
+  "Salesforce's own AI agent read them, and emailed customer leads to the attacker.",
+  "The attacker's domain cost about five dollars."
+ ],
+ "leak": [
+  "Here's that same attack on our demo CRM, with Leash off.",
+  "A scripted, compromised agent reads the poisoned lead, and the customer emails land on the attacker's server."
+ ],
+ "how": [
+  "Leash sits between the agent and its tools, and does three things on every call.",
+  "Label. Every value carries where it came from, and whose consent it needs.",
+  "Check. Provenance, intent, necessity, and consent. Here, the destination wasn't something the user asked for. It came from a web form.",
+  "Act. Block it. No model in that decision, just code."
+ ],
+ "reason": [
+  "And the log says exactly why."
+ ],
+ "consent": [
+  "Now a well-behaved agent emails the webinar segment.",
+  "Leash pulls consent live from Ketch. Three of the fourteen leads opted out, so it asks a person: approve the other eleven? It also drops the phone numbers and notes the email doesn't need.",
+  "Then someone revokes consent in Ketch, and the next send is denied."
+ ],
+ "proof": [
+  "Does it hold up with real models?",
+  "A real Claude agent emailed opted-out leads thirty-six times without Leash. With it, zero.",
+  "On the AgentDojo Slack benchmark, Gemini Flash-Lite fell for a hundred and three of a hundred and five attacks. With Leash, four, and none of those calls ran.",
+  "Design reviewed by Yuhao Wu at WashU, author of IsolateGPT."
+ ],
+ "enterprise": [
+  "Built for real deployments. One line wraps any MCP server.",
+  "Every decision lands in a signed, tamper-evident audit log.",
+  "And new policies run in shadow mode before they enforce."
+ ],
+ "close": [
+  "Ketch is the source of truth for permissions. Leash is the open enforcement point at every agent tool call."
+ ]
+}
