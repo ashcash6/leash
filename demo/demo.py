@@ -153,8 +153,8 @@ def drive(args, scenario: str, user: str | None = None, prompt: str | None = Non
 def beat0_reset(args) -> None:
     banner(0, "Reset the whole demo stack")
     note("re-seeding the CRM, clearing the attacker panel, agent events and consent")
-    import subprocess
-    subprocess.run(["bash", str(DEMO / "reset.sh")], check=False)
+    http("POST", f"{CRM}/reset")
+    http("POST", f"{HUB}/api/reset")
     http("POST", f"{GATEWAY}/leash/api/sessions/reset")
     http("POST", f"{HUB}/collect/reset")
     set_mode(True)
