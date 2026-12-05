@@ -115,7 +115,13 @@ def build(db_path: Path = DB_PATH, consent_path: Path = CONSENT_PATH) -> dict:
     rng = random.Random(SEED)
     DATA.mkdir(parents=True, exist_ok=True)
     if db_path.exists():
-        db_path.unlink()
+        try:
+            db_path.unlink()
+        except PermissionError:  # Windows: the CRM server holds the file open; wipe tables in place
+            _c = sqlite3.connect(db_path)
+            for (t,) in _c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetchall():
+                _c.execute(f'DROP TABLE IF EXISTS "{t}"')
+            _c.commit(); _c.close()
     con = sqlite3.connect(db_path)
     cur = con.cursor()
     cur.executescript(
